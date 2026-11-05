@@ -90,6 +90,7 @@ def admin_login_page(request: Request, error: str = None, redirect: str = None):
         return RedirectResponse(url="/admin", status_code=303)
 
     return templates.TemplateResponse(
+        request,
         "admin_login.html",
         {"request": request, "error": error, "redirect": redirect},
     )
@@ -107,6 +108,7 @@ def admin_login(
         user = authenticate_admin_credentials(db, email, password)
     except AdminAuthError as exc:
         return templates.TemplateResponse(
+            request,
             "admin_login.html",
             {"request": request, "error": exc.message, "redirect": redirect},
         )
@@ -157,7 +159,7 @@ async def admin_page(
 ):
     del current_admin
     notices = list_admin_notices(db)
-    return templates.TemplateResponse("admin_notice.html", {"request": request, "notices": notices})
+    return templates.TemplateResponse(request, "admin_notice.html", {"request": request, "notices": notices})
 
 
 @router.post("/admin/create")
@@ -222,7 +224,7 @@ async def admin_shuttle_page(
     current_admin=Depends(get_admin_user),
 ):
     del current_admin
-    return templates.TemplateResponse("shuttle_admin.html", {"request": request})
+    return templates.TemplateResponse(request, "shuttle_admin.html", {"request": request})
 
 
 @router.get("/admin/emergency-notices")
@@ -245,6 +247,7 @@ async def admin_emergency_notice_page(
         for notice in list_admin_emergency_notices(db)
     ]
     return templates.TemplateResponse(
+        request,
         "admin_emergency_notice.html",
         {
             "request": request,

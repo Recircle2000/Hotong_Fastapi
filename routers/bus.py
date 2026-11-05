@@ -827,7 +827,7 @@ async def websocket_cheonan_up(websocket: WebSocket):
 # Global task reference to prevent duplicate execution
 bus_cache_task: Optional[asyncio.Task] = None
 
-@router.on_event("startup")
+# main.py lifespan에서 호출한다.
 async def startup_event():
     global bus_cache_task
     
@@ -888,7 +888,7 @@ async def get_bus_by_route(route_name: str):
     return {route_name: cached_data}
 
 
-@router.on_event("shutdown")
+# main.py lifespan에서 호출한다.
 async def shutdown_event():
     global bus_http_client
     if bus_http_client and not bus_http_client.is_closed:

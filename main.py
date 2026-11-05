@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from routers import app_auth, app_config, auth, bus, notice, shuttle, dashboard, admin_monitor, subway, emergency_notice, admin_v2, taxi, admin_v2_city_bus
 from fastapi.middleware.cors import CORSMiddleware
 import asyncio
+from contextlib import asynccontextmanager
 from utils.redis_client import REDIS_ENABLED, redis_client
 from starlette.middleware.sessions import SessionMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -12,7 +13,46 @@ from database import engine
 from utils.api_monitor import APIMonitorMiddleware
 import utils.api_monitor as api_monitor_module
 
-app = FastAPI()
+
+async def check_connections():
+    # API 모니터링 미들웨어 확인
+    if api_monitor_module.api_monitor:
+        print("API 모니터링 미들웨어 초기화 성공")
+    else:
+        print("API 모니터링 미들웨어 초기화 실패")
+
+    # Redis 연결 확인
+    if REDIS_ENABLED:
+        try:
+            redis_client.ping()
+            print("Redis 서버 연결 성공")
+        except Exception as e:
+            print(f"Redis 서버 연결 실패: {e}")
+
+    # 데이터베이스 연결 확인
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        print("데이터베이스 연결 성공")
+    except Exception as e:
+        print(f"데이터베이스 연결 실패: {e}")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Starlette 1.0에서 on_event가 제거되어 시작/종료 작업을 여기서 모아 실행한다.
+    # 순서는 예전 on_event 등록 순서(bus → subway → main)와 같다.
+    await bus.startup_event()
+    await subway.startup_event()
+    await check_connections()
+    yield
+    await bus.shutdown_event()
+    await subway.shutdown_event()
+
+
+# strict_content_type=False: FastAPI 0.132부터 Content-Type이 JSON이 아닌 JSON 본문을
+# 거부하는데, 기존 앱 클라이언트가 헤더 없이 보내도 계속 받도록 예전 동작을 유지한다.
+app = FastAPI(lifespan=lifespan, strict_content_type=False)
 
 session_secret_key = os.getenv("SESSION_SECRET_KEY") or os.getenv("SECRET_KEY")
 if not session_secret_key:
@@ -53,32 +93,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-@app.on_event("startup")
-async def startup_event():
-
-    
-    # API 모니터링 미들웨어 확인
-    if api_monitor_module.api_monitor:
-        print("API 모니터링 미들웨어 초기화 성공")
-    else:
-        print("API 모니터링 미들웨어 초기화 실패")
-    
-    # Redis 연결 확인
-    if REDIS_ENABLED:
-        try:
-            redis_client.ping()
-            print("Redis 서버 연결 성공")
-        except Exception as e:
-            print(f"Redis 서버 연결 실패: {e}")
-    
-    # 데이터베이스 연결 확인
-    try:
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-        print("데이터베이스 연결 성공")
-    except Exception as e:
-        print(f"데이터베이스 연결 실패: {e}")
 
 @app.get("/")
 def home():

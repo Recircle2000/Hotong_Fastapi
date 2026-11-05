@@ -36,7 +36,7 @@ def get_admin_session(request: Request, db: Session = Depends(get_db)):
 @router.get("/admin/monitor", response_class=HTMLResponse)
 async def admin_monitor_page(request: Request, _: bool = Depends(get_admin_session)):
     """서버 모니터링 어드민 페이지"""
-    return templates.TemplateResponse("admin_monitor.html", {"request": request})
+    return templates.TemplateResponse(request, "admin_monitor.html", {"request": request})
 
 @router.get("/admin/monitor/api/system-info")
 async def get_system_info(_: bool = Depends(get_admin_session)):
