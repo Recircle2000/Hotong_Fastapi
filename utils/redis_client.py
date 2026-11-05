@@ -1,4 +1,6 @@
 import redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 import json
 import os
 from typing import Any, Dict, List, Optional
@@ -7,6 +9,16 @@ from dotenv import load_dotenv
 load_dotenv()
 REDIS_ENABLED = os.getenv("REDIS_ENABLED", "true").strip().lower() not in ("false", "0", "no", "off")
 
+
+def redis_retry() -> Retry:
+    """Redis가 죽었을 때 요청이 오래 멈추지 않도록 5.x처럼 재시도하지 않는다.
+
+    redis-py 8.0부터 기본값이 지수 백오프 10회 재시도로 바뀌어, Redis가 내려가면
+    캐시 호출 하나가 실패하기까지 약 30초가 걸린다(5.x에서는 약 2초).
+    """
+    return Retry(NoBackoff(), retries=0)
+
+
 # OFF에서는 클라이언트와 연결 풀을 생성하지 않습니다.
 redis_client = redis.Redis(
     host='redis',
@@ -14,7 +26,8 @@ redis_client = redis.Redis(
     password=os.getenv('REDIS_PASSWORD'),
     port=6379,
     db=0,
-    decode_responses=True
+    decode_responses=True,
+    retry=redis_retry(),
 ) if REDIS_ENABLED else None
 
 # 캐시 만료 시간 (초)
