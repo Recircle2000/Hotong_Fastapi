@@ -3,6 +3,8 @@ from redis.backoff import NoBackoff
 from redis.retry import Retry
 import json
 import os
+import threading
+import time
 from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 
@@ -33,24 +35,55 @@ redis_client = redis.Redis(
 # 캐시 만료 시간 (초)
 CACHE_TTL = 60 * 60 * 24 # 24시간
 
+# Redis 연결이 한 번 실패하면 이 시간 동안은 Redis를 부르지 않고 바로 캐시 없음으로 처리한다.
+# Redis 컨테이너가 꺼지면 연결 시도 한 번이 Docker DNS 조회 때문에 3~4초씩 걸리고,
+# 이 호출들은 동기라 이벤트 루프까지 멈춘다. /buses처럼 캐시를 여러 번 읽는 요청은
+# 25초 넘게 걸리고 그동안 다른 요청과 웹소켓도 같이 멈췄다.
+REDIS_RETRY_AFTER_SECONDS = 10
+
+_redis_down_until = 0.0
+_redis_state_lock = threading.Lock()
+
+
+def redis_available() -> bool:
+    """캐시를 써도 되는지. 꺼져 있거나 최근에 연결이 실패했으면 False."""
+    return REDIS_ENABLED and time.monotonic() >= _redis_down_until
+
+
+def _mark_redis_down(error: Exception) -> None:
+    global _redis_down_until
+    with _redis_state_lock:
+        was_up = time.monotonic() >= _redis_down_until
+        _redis_down_until = time.monotonic() + REDIS_RETRY_AFTER_SECONDS
+    if was_up:
+        print(f"Redis 연결 실패, {REDIS_RETRY_AFTER_SECONDS}초 동안 캐시를 건너뜁니다: {error}")
+
+
+def _is_connection_error(error: Exception) -> bool:
+    return isinstance(error, (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError, OSError))
+
+
 def set_cache(key: str, data: Any, expire: int | None = CACHE_TTL) -> bool:
     """
     Redis에 데이터를 캐싱합니다.
     """
-    if not REDIS_ENABLED:
+    if not redis_available():
         return False
     try:
         serialized_data = json.dumps(data)
         return redis_client.set(key, serialized_data, ex=expire)
     except Exception as e:
-        print(f"Redis 캐싱 오류: {e}")
+        if _is_connection_error(e):
+            _mark_redis_down(e)
+        else:
+            print(f"Redis 캐싱 오류: {e}")
         return False
 
 def get_cache(key: str) -> Optional[Any]:
     """
     Redis에서 캐시된 데이터를 가져옵니다.
     """
-    if not REDIS_ENABLED:
+    if not redis_available():
         return None
     try:
         data = redis_client.get(key)
@@ -58,26 +91,32 @@ def get_cache(key: str) -> Optional[Any]:
             return json.loads(data)
         return None
     except Exception as e:
-        print(f"Redis 캐시 조회 오류: {e}")
+        if _is_connection_error(e):
+            _mark_redis_down(e)
+        else:
+            print(f"Redis 캐시 조회 오류: {e}")
         return None
 
 def delete_cache(key: str) -> bool:
     """
     Redis에서 캐시를 삭제합니다.
     """
-    if not REDIS_ENABLED:
+    if not redis_available():
         return False
     try:
         return redis_client.delete(key) > 0
     except Exception as e:
-        print(f"Redis 캐시 삭제 오류: {e}")
+        if _is_connection_error(e):
+            _mark_redis_down(e)
+        else:
+            print(f"Redis 캐시 삭제 오류: {e}")
         return False
 
 def delete_pattern(pattern: str) -> int:
     """
     패턴에 일치하는 모든 키를 삭제합니다.
     """
-    if not REDIS_ENABLED:
+    if not redis_available():
         return 0
     try:
         deleted_count = 0
@@ -95,5 +134,8 @@ def delete_pattern(pattern: str) -> int:
 
         return deleted_count
     except Exception as e:
-        print(f"Redis 패턴 삭제 오류: {e}")
-        return 0 
+        if _is_connection_error(e):
+            _mark_redis_down(e)
+        else:
+            print(f"Redis 패턴 삭제 오류: {e}")
+        return 0

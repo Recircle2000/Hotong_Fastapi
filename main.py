@@ -101,7 +101,14 @@ def home():
 @app.get("/health")
 def health_check():
     # Redis 연결 상태 확인
-    redis_status = "disabled" if not REDIS_ENABLED else ("healthy" if redis_client.ping() else "unhealthy")
+    # Redis가 꺼져 있으면 ping이 예외를 내서 /health 자체가 500이 되던 것을 unhealthy로 보고한다.
+    if not REDIS_ENABLED:
+        redis_status = "disabled"
+    else:
+        try:
+            redis_status = "healthy" if redis_client.ping() else "unhealthy"
+        except Exception:
+            redis_status = "unhealthy"
     
     # 데이터베이스 연결 상태 확인
     db_status = "healthy"
