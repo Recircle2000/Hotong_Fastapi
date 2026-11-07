@@ -15,6 +15,7 @@ import { ShuttleTimetablePage } from "./pages/ShuttleTimetablePage";
 import { CityBusMapPage } from "./pages/CityBusMapPage";
 import { CityBusReleasesPage } from "./pages/CityBusReleasesPage";
 import { CityBusTimetablePage } from "./pages/CityBusTimetablePage";
+import { ShuttleDelayReportsPage } from "./pages/ShuttleDelayReportsPage";
 
 export function App() {
   return (
@@ -29,6 +30,7 @@ export function App() {
             <Route path="/shuttle" element={<ShuttlePage />} />
             <Route path="/shuttle/timetable" element={<ShuttleTimetablePage />} />
             <Route path="/shuttle-stations" element={<ShuttleStationsPage />} />
+            <Route path="/shuttle-delays" element={<ShuttleDelayReportsPage />} />
             <Route path="/city-bus" element={<CityBusTimetablePage />} />
             <Route path="/city-bus/map" element={<CityBusMapPage />} />
             <Route path="/city-bus/releases" element={<CityBusReleasesPage />} />

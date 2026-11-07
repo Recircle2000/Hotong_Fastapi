@@ -1,5 +1,5 @@
 from collections import defaultdict
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 import logging
 import re
 from sqlalchemy import and_, func
@@ -15,6 +15,12 @@ from models.shuttle import Schedule, ScheduleStop, ShuttleStation, ShuttleRoute
 from models.schedule_types import ScheduleType, ScheduleException
 from utils.redis_client import get_cache, set_cache, delete_pattern
 from utils.serializer import serialize_models
+from schemas.shuttle_delay import (
+    ShuttleDelayReportRequest,
+    ShuttleDelayReportResponse,
+    ShuttleDelaysResponse,
+)
+from services.shuttle_delay import ShuttleDelayError, get_delays_for_date, submit_report
 from schemas.shuttle import (
     JourneyDestinationResponse,
     JourneySearchResponse,
@@ -1497,3 +1503,47 @@ def get_station_schedules_by_date(
     }
     set_cache(cache_key, response)
     return response
+
+
+# --- 셔틀 지연 제보 ---------------------------------------------------------
+def _raise_shuttle_delay_error(exc: ShuttleDelayError) -> None:
+    raise HTTPException(
+        status_code=exc.status_code,
+        detail={"code": exc.code, "message": exc.message},
+    ) from exc
+
+
+@router.post("/delay-reports", response_model=ShuttleDelayReportResponse)
+def create_shuttle_delay_report(
+    payload: ShuttleDelayReportRequest,
+    request: Request,
+    x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
+    db: Session = Depends(get_db),
+):
+    """익명 지연 제보. 위치는 앱이 기기 안에서만 확인하고 서버에는 보내지 않는다."""
+    ip = request.headers.get("x-real-ip") or (request.client.host if request.client else None)
+    try:
+        return submit_report(
+            db,
+            route_id=payload.route_id,
+            station_id=payload.station_id,
+            stop_order_hint=payload.stop_order_hint,
+            hint_schedule_id=payload.hint_schedule_id,
+            report_type=payload.report_type,
+            mode=payload.mode,
+            device_id_raw=x_device_id,
+            ip=ip,
+        )
+    except ShuttleDelayError as exc:
+        _raise_shuttle_delay_error(exc)
+
+
+@router.get("/delays", response_model=ShuttleDelaysResponse)
+def get_shuttle_delays(
+    response: Response,
+    service_date: date = Query(..., alias="date"),
+    db: Session = Depends(get_db),
+):
+    """그날 회차별 지연·미도착·결행·만차 직행 상태. 앱이 오늘 화면에서 폴링한다."""
+    response.headers["Cache-Control"] = "no-store"
+    return get_delays_for_date(db, service_date)
