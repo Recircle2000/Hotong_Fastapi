@@ -215,20 +215,44 @@ def _load_overrides(db: Session, service_date: date) -> dict[int, str]:
     return {row.schedule_id: row.status for row in rows}
 
 
-def _skip_prone_by_route(db: Session) -> dict[int, list[SkipProneStop]]:
-    result: dict[int, list[SkipProneStop]] = defaultdict(list)
+def _skip_prone_entries(db: Session) -> list[tuple[int, SkipProneStop]]:
+    """설정의 직행 가능 정류장 중 형식이 맞는 것만 (노선, 정류장·시간대)로 돌려준다."""
+    result: list[tuple[int, SkipProneStop]] = []
     for item in get_shuttle_skip_prone_stops(db):
         try:
-            result[int(item["route_id"])].append(
-                SkipProneStop(
-                    station_id=int(item["station_id"]),
-                    start=time.fromisoformat(item["start"]),
-                    end=time.fromisoformat(item["end"]),
+            result.append(
+                (
+                    int(item["route_id"]),
+                    SkipProneStop(
+                        station_id=int(item["station_id"]),
+                        start=time.fromisoformat(item["start"]),
+                        end=time.fromisoformat(item["end"]),
+                    ),
                 )
             )
         except (KeyError, TypeError, ValueError):
             logger.warning("Ignoring invalid shuttle skip-prone stop setting: %s", item)
     return result
+
+
+def _skip_prone_by_route(db: Session) -> dict[int, list[SkipProneStop]]:
+    result: dict[int, list[SkipProneStop]] = defaultdict(list)
+    for route_id, stop in _skip_prone_entries(db):
+        result[route_id].append(stop)
+    return result
+
+
+def _skip_prone_payload(db: Session) -> list[dict]:
+    """앱이 탑승 중 바에서 '안 섰어요'를 보여 줄 정류장과 시간대"""
+    return [
+        {
+            "route_id": route_id,
+            "station_id": stop.station_id,
+            "start": stop.start.strftime("%H:%M"),
+            "end": stop.end.strftime("%H:%M"),
+        }
+        for route_id, stop in _skip_prone_entries(db)
+    ]
 
 
 def compute_delays_for_date(
@@ -272,6 +296,10 @@ def _serialize_item(item: dict) -> dict:
         data["not_yet"] = {
             "count": item["not_yet"]["count"],
             "as_of": item["not_yet"]["as_of"].isoformat(),
+            "stops": [
+                {**stop, "as_of": stop["as_of"].isoformat()}
+                for stop in item["not_yet"].get("stops", [])
+            ],
         }
     return data
 
@@ -331,7 +359,13 @@ def get_delays_for_date(db: Session, service_date: date) -> dict:
             items = _override_only_items(db, service_date)
         set_cache(key, items, expire=DELAYS_CACHE_TTL_SECONDS)
     _local_cache[key] = (items, time_module.monotonic() + LOCAL_CACHE_TTL_SECONDS)
-    return {"date": service_date.isoformat(), "enabled": True, "server_time": now.isoformat(), "items": items}
+    return {
+        "date": service_date.isoformat(),
+        "enabled": True,
+        "server_time": now.isoformat(),
+        "items": items,
+        "skip_prone_stops": _skip_prone_payload(db),
+    }
 
 
 # --- 제보 접수 ---------------------------------------------------------------
@@ -373,6 +407,9 @@ def submit_report(
         raise ShuttleDelayError(400, "INVALID_REPORT", "제보 내용을 확인해 주세요.")
     if report_type == PASSED_BY and mode != RIDING:
         raise ShuttleDelayError(400, "INVALID_REPORT", "직행 제보는 버스에 타고 있을 때만 할 수 있어요.")
+    if report_type == NOT_YET and mode != WAITING:
+        # 버스에 타고 있으면 그 회차는 운행 중이다. 미도착으로 세면 결행 의심이 잘못 뜬다.
+        raise ShuttleDelayError(400, "INVALID_REPORT", "아직 안 왔다는 제보는 기다리고 있을 때만 할 수 있어요.")
 
     device_hash = hash_identifier(_parse_device_id(device_id_raw))
     ip_hash = hash_identifier(ip) if ip else None

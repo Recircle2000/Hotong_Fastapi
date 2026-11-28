@@ -24,9 +24,20 @@ class ShuttleStopDelay(BaseModel):
     delay_minutes: int
 
 
-class ShuttleNotYet(BaseModel):
+class ShuttleNotYetStop(BaseModel):
+    stop_order: int
     count: int
     as_of: datetime
+    # 만차로 직행했을 수 있는 정류장·시간대의 제보
+    skip_possible: bool = False
+
+
+class ShuttleNotYet(BaseModel):
+    # 회차 전체 기준(서로 다른 기기 수, 마지막 제보 시각)
+    count: int
+    as_of: datetime
+    # 정류장별 내역. 정류장 S의 제보는 S와 그 뒤 정류장에만 해당한다.
+    stops: list[ShuttleNotYetStop] = []
 
 
 class ShuttleSkippedStop(BaseModel):
@@ -59,11 +70,19 @@ class ShuttleDelayReportResponse(BaseModel):
     server_time: datetime
 
 
+class ShuttleSkipProneStop(BaseModel):
+    route_id: int
+    station_id: int
+    start: str
+    end: str
+
+
 class ShuttleDelaysResponse(BaseModel):
     date: date
     enabled: bool
     server_time: datetime
     items: list[ShuttleRunDelay]
+    skip_prone_stops: list[ShuttleSkipProneStop] = []
 
 
 # --- 관리자 ---------------------------------------------------------------

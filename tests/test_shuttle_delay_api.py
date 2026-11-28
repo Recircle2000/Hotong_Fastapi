@@ -32,6 +32,7 @@ from services.app_settings import (
     clear_app_settings_cache,
     set_shuttle_delay_enabled,
     set_shuttle_delay_min_reporters,
+    set_shuttle_skip_prone_stops,
 )
 
 
@@ -194,6 +195,23 @@ class ShuttleDelayApiTests(unittest.TestCase):
         self.report()
         self.assertNotIn(f"shuttle_delays:{TODAY.isoformat()}", self.redis.store)
 
+    def test_not_yet_stops_survive_serialization_and_cache(self):
+        response = self.report(report_type="NOT_YET")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            [(stop["stop_order"], stop["count"]) for stop in response.json()["item"]["not_yet"]["stops"]],
+            [(2, 1)],
+        )
+        # 처음은 계산 결과, 두 번째는 캐시에서 읽은 결과
+        for _ in range(2):
+            delays = self.client.get("/shuttle/delays", params={"date": TODAY.isoformat()}).json()
+            [item] = delays["items"]
+            [stop] = item["not_yet"]["stops"]
+            self.assertEqual(stop["stop_order"], 2)
+            self.assertEqual(stop["count"], 1)
+            self.assertFalse(stop["skip_possible"])
+            self.assertIsNotNone(stop["as_of"])
+
     def test_station_not_on_route_and_no_run_nearby(self):
         db = self.SessionLocal()
         db.add(ShuttleStation(id=9, name="다른 정류장", latitude=36.7, longitude=127.0))
@@ -211,6 +229,31 @@ class ShuttleDelayApiTests(unittest.TestCase):
         response = self.report(report_type="PASSED_BY", mode="WAITING")
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["detail"]["code"], "INVALID_REPORT")
+
+    def test_riding_not_yet_is_rejected(self):
+        # 버스 안에서 "아직 출발 안 했어요"를 받으면 운행 중인 회차가 결행 의심으로 잡힌다.
+        response = self.report(report_type="NOT_YET", mode="RIDING")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["detail"]["code"], "INVALID_REPORT")
+
+    def test_delays_list_skip_prone_stops(self):
+        db = self.SessionLocal()
+        try:
+            set_shuttle_skip_prone_stops(
+                db,
+                [
+                    {"route_id": 1, "station_id": 3, "start": "07:30", "end": "09:30"},
+                    {"route_id": 1, "station_id": "bad"},
+                ],
+                admin_id=None,
+            )
+        finally:
+            db.close()
+        delays = self.client.get("/shuttle/delays", params={"date": TODAY.isoformat()}).json()
+        self.assertEqual(
+            delays["skip_prone_stops"],
+            [{"route_id": 1, "station_id": 3, "start": "07:30", "end": "09:30"}],
+        )
 
     def test_duplicate_report_conflicts(self):
         device = str(uuid.uuid4())

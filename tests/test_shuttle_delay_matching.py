@@ -183,9 +183,48 @@ class NotYetTests(unittest.TestCase):
         self.assertEqual(item["status"], "not_yet")
         self.assertIsNone(item["delay_minutes"])
         self.assertEqual(item["stop_delays"], [])
-        self.assertEqual(item["not_yet"], {"count": 1, "as_of": at("08:46")})
+        self.assertEqual(
+            item["not_yet"],
+            {
+                "count": 1,
+                "as_of": at("08:46"),
+                "stops": [{"stop_order": 2, "count": 1, "as_of": at("08:46"), "skip_possible": False}],
+            },
+        )
 
         self.assertEqual(self.compute(runs, observations, now="09:07").items, [])
+
+    def test_not_yet_is_split_by_stop(self):
+        # 08:30 회차: 정류장 2(08:40), 3(08:50)
+        observations = [
+            self.obs(1, 2, "08:44", report_type="NOT_YET"),
+            self.obs(2, 3, "08:52", report_type="NOT_YET"),
+            self.obs(3, 3, "08:53", report_type="NOT_YET"),
+        ]
+        # 08:55부터는 정류장 2 기준 결행 의심 조건(예정 + 15분)이 되므로 그 전으로 본다.
+        item = items_by_id(self.compute([run(1, "08:30")], observations, now="08:54"))[1]
+        self.assertEqual(item["not_yet"]["count"], 3)
+        self.assertEqual(item["not_yet"]["as_of"], at("08:53"))
+        self.assertEqual(
+            item["not_yet"]["stops"],
+            [
+                {"stop_order": 2, "count": 1, "as_of": at("08:44"), "skip_possible": False},
+                {"stop_order": 3, "count": 2, "as_of": at("08:53"), "skip_possible": False},
+            ],
+        )
+
+    def test_not_yet_stop_marks_skip_prone(self):
+        prone = [SkipProneStop(station_id=3, start=time(7, 30), end=time(9, 30))]
+        observations = [
+            self.obs(1, 2, "08:44", report_type="NOT_YET"),
+            self.obs(2, 3, "08:52", report_type="NOT_YET"),
+        ]
+        item = items_by_id(self.compute([run(1, "08:30")], observations, now="08:54", skip_prone=prone))[1]
+        self.assertEqual(
+            [(stop["stop_order"], stop["skip_possible"]) for stop in item["not_yet"]["stops"]],
+            [(2, False), (3, True)],
+        )
+        self.assertTrue(item["skip_possible"])
 
     def test_repeated_not_yet_from_same_device_counts_once(self):
         observations = [

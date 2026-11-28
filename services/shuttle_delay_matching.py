@@ -645,9 +645,23 @@ def _build_item(
     active_not_yets = [item for item in not_yets if item.observed_at >= now - NOT_YET_WINDOW]
     not_yet = None
     if active_not_yets:
+        by_not_yet_stop: dict[int, list[_NotYet]] = defaultdict(list)
+        for item in active_not_yets:
+            by_not_yet_stop[item.stop.stop_order].append(item)
         not_yet = {
             "count": len({item.device_id for item in active_not_yets}),
             "as_of": max(item.observed_at for item in active_not_yets),
+            # 정류장 S에 아직 안 왔다는 제보는 S와 그 뒤 정류장에만 뜻이 있다.
+            # 앱이 보고 있는 정류장에 맞는 제보를 고를 수 있게 정류장별로 나눠 준다.
+            "stops": [
+                {
+                    "stop_order": stop_order,
+                    "count": len({item.device_id for item in items}),
+                    "as_of": max(item.observed_at for item in items),
+                    "skip_possible": any(item.skip_prone for item in items),
+                }
+                for stop_order, items in sorted(by_not_yet_stop.items())
+            ],
         }
     skip_possible = any(item.skip_prone for item in active_not_yets)
 
