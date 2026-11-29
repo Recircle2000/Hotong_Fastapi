@@ -5,7 +5,7 @@ import tempfile
 import types
 import unittest
 import uuid
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -170,47 +170,235 @@ class ShuttleDelayApiTests(unittest.TestCase):
         self.assertFalse(delays["enabled"])
         self.assertFalse(self.client.get("/api/app-config").json()["shuttle_delay_report_enabled"])
 
+    def delays(self):
+        return self.client.get("/shuttle/delays", params={"date": TODAY.isoformat()}).json()
+
+    def stop_live(self, station_id, route_id=1):
+        return next(
+            (stop for stop in self.delays()["stops"] if stop["station_id"] == station_id and stop["route_id"] == route_id),
+            None,
+        )
+
+    def add_route(self, route_id, starts, stations=(1, 2, 3)):
+        """route_id 노선에 starts(시, 분) 회차를 더한다. 정류장 사이 10분."""
+        db = self.SessionLocal()
+        try:
+            db.add(ShuttleRoute(id=route_id, route_name=f"노선{route_id}", direction="UP"))
+            for index, (hour, minute) in enumerate(starts):
+                schedule_id = route_id * 100 + index
+                begin = datetime.combine(TODAY, time(hour, minute))
+                db.add(
+                    Schedule(
+                        id=schedule_id,
+                        route_id=route_id,
+                        schedule_type="Weekday",
+                        start_time=begin.time(),
+                        end_time=(begin + timedelta(minutes=10 * (len(stations) - 1))).time(),
+                    )
+                )
+                for order, station_id in enumerate(stations, start=1):
+                    db.add(
+                        ScheduleStop(
+                            schedule_id=schedule_id,
+                            station_id=station_id,
+                            stop_order=order,
+                            arrival_time=(begin + timedelta(minutes=10 * (order - 1))).time(),
+                        )
+                    )
+            db.commit()
+        finally:
+            db.close()
+
     def test_two_waiting_reports_confirm_delay(self):
         first = self.report()
         self.assertEqual(first.status_code, 200, first.text)
         body = first.json()
-        self.assertEqual(body["matched_schedule_id"], 1)
-        self.assertFalse(body["item"]["confirmed"])
+        self.assertEqual(body["route_ids"], [1])
+        self.assertEqual(len(body["report_ids"]), 1)
+        uuid.UUID(body["client_report_id"])
         self.assertIn("server_time", body)
 
         self.assertEqual(self.report().status_code, 200)
-        delays = self.client.get("/shuttle/delays", params={"date": TODAY.isoformat()}).json()
+        delays = self.delays()
         self.assertTrue(delays["enabled"])
+        # 앞뒤 회차와 1시간 떨어진 회차라 지연을 그 회차 것으로 보여 준다.
         [item] = delays["items"]
         self.assertEqual(item["schedule_id"], 1)
         self.assertEqual(item["status"], "delayed")
         self.assertEqual(item["delay_minutes"], 8)
         self.assertTrue(item["confirmed"])
         self.assertEqual(item["reporter_count"], 2)
+        self.assertNotIn("not_yet", item)
+        self.assertNotIn("skipped_stops", item)
+
+        live = self.stop_live(2)
+        self.assertEqual(live["last_bus"]["reporters"], 2)
+        self.assertEqual(live["last_bus"]["at"], kst("08:48").isoformat())
+        self.assertFalse(live["last_bus"]["rider"])
+        # 정류장2에서 본 버스가 정류장3에 닿을 예상
+        self.assertEqual(self.stop_live(3)["approaching"]["eta"], kst("08:58").isoformat())
+
+    def test_close_runs_hide_run_delay_but_keep_stop_facts(self):
+        # 10분 간격 회차: 08:40 회차가 늦은 건지 08:50 회차가 정시인 건지 알 수 없다.
+        self.add_route(2, [(8, 20), (8, 30), (8, 40)])
+        for _ in range(2):
+            self.assertEqual(self.report(route_id=2).status_code, 200)
+        delays = self.delays()
+        self.assertEqual([item for item in delays["items"] if item["route_id"] == 2], [])
+        self.assertEqual(self.stop_live(2, route_id=2)["last_bus"]["reporters"], 2)
 
     def test_report_invalidates_cached_delays(self):
         self.report()
-        self.client.get("/shuttle/delays", params={"date": TODAY.isoformat()})
-        self.assertIn(f"shuttle_delays:{TODAY.isoformat()}", self.redis.store)
+        self.delays()
+        self.assertIn(f"shuttle_delays:v3:{TODAY.isoformat()}", self.redis.store)
         self.report()
-        self.assertNotIn(f"shuttle_delays:{TODAY.isoformat()}", self.redis.store)
+        self.assertNotIn(f"shuttle_delays:v3:{TODAY.isoformat()}", self.redis.store)
 
-    def test_not_yet_stops_survive_serialization_and_cache(self):
-        response = self.report(report_type="NOT_YET")
+    def test_not_yet_since_survives_serialization_and_cache(self):
+        response = self.report(report_type="NOT_YET", waited_minutes=10)
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(
-            [(stop["stop_order"], stop["count"]) for stop in response.json()["item"]["not_yet"]["stops"]],
-            [(2, 1)],
-        )
         # 처음은 계산 결과, 두 번째는 캐시에서 읽은 결과
         for _ in range(2):
-            delays = self.client.get("/shuttle/delays", params={"date": TODAY.isoformat()}).json()
-            [item] = delays["items"]
-            [stop] = item["not_yet"]["stops"]
-            self.assertEqual(stop["stop_order"], 2)
-            self.assertEqual(stop["count"], 1)
-            self.assertFalse(stop["skip_possible"])
-            self.assertIsNotNone(stop["as_of"])
+            live = self.stop_live(2)
+            self.assertEqual(live["not_yet"]["since"], kst("08:38").isoformat())
+            self.assertEqual(live["not_yet"]["count"], 1)
+            self.assertEqual(live["not_yet"]["as_of"], kst("08:48").isoformat())
+            self.assertIsNone(live["last_bus"])
+            self.assertFalse(live["skip_possible"])
+
+    def test_not_yet_to_several_routes_saves_only_routes_running_now(self):
+        self.add_route(2, [(8, 35)])
+        self.add_route(3, [(12, 0)])
+        response = self.report(route_ids=[1, 2, 3], report_type="NOT_YET", waited_minutes=5)
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["route_ids"], [1, 2])
+        self.assertEqual(len(body["report_ids"]), 2)
+        self.assertIsNotNone(self.stop_live(2, route_id=2)["not_yet"])
+
+        self.now = kst("12:40")
+        response = self.report(route_ids=[1, 2], report_type="NOT_YET")
+        self.assertEqual(response.json()["detail"]["code"], "NO_RUN_NEARBY")
+
+    def test_bus_sightings_take_only_one_route(self):
+        self.add_route(2, [(8, 35)])
+        response = self.report(route_ids=[1, 2])
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["detail"]["code"], "INVALID_REPORT")
+
+    def test_invalid_combinations_are_rejected(self):
+        cases = [
+            {"report_type": "ARRIVED", "waited_minutes": 5},
+            {"report_type": "NOT_YET", "waited_minutes": 61},
+            {"report_type": "NOT_YET", "full": True},
+            {"report_type": "ARRIVED", "mode": "RIDING", "full": True},
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                response = self.report(**case)
+                self.assertIn(response.status_code, (400, 422), response.text)
+
+    def test_full_bus_counts_as_arrival(self):
+        self.assertEqual(self.report(full=True).status_code, 200)
+        self.assertTrue(self.stop_live(2)["last_bus"]["full"])
+
+    def test_elapsed_seconds_moves_observed_time(self):
+        # 08:48에 받았지만 5분 전에 누른 제보는 08:43에 본 것이다.
+        response = self.report(elapsed_seconds=300)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.stop_live(2)["last_bus"]["at"], kst("08:43").isoformat())
+
+        # 10:00에 받은 NOT_YET은 09:30 회차 정류장1의 시간 창(20분) 밖이지만,
+        # 10분 전(09:50)에 누른 것이면 안이다.
+        self.now = kst("10:00")
+        self.assertEqual(self.report(station_id=1, report_type="NOT_YET").status_code, 400)
+        self.assertEqual(
+            self.report(station_id=1, report_type="NOT_YET", elapsed_seconds=600).status_code, 200
+        )
+        self.assertEqual(self.report(elapsed_seconds=601).json()["detail"]["code"], "REPORT_TOO_OLD")
+
+    def test_retry_with_same_client_id_is_saved_once(self):
+        device = str(uuid.uuid4())
+        client_id = str(uuid.uuid4())
+        first = self.report(device=device, client_report_id=client_id)
+        self.assertEqual(first.status_code, 200, first.text)
+        # 응답을 못 받아 여러 번 보내도 같은 결과이고, 레이트 리밋에 세지 않는다.
+        for _ in range(10):
+            again = self.report(device=device, client_report_id=client_id)
+            self.assertEqual(again.status_code, 200, again.text)
+            self.assertEqual(again.json()["report_ids"], first.json()["report_ids"])
+        db = self.SessionLocal()
+        try:
+            self.assertEqual(db.query(ShuttleDelayReport).count(), 1)
+        finally:
+            db.close()
+
+    def test_withdraw_within_two_minutes(self):
+        device = str(uuid.uuid4())
+        client_id = str(uuid.uuid4())
+        self.add_route(2, [(8, 35)])
+        self.assertEqual(
+            self.report(device=device, client_report_id=client_id, route_ids=[1, 2], report_type="NOT_YET").status_code,
+            200,
+        )
+        self.assertIsNotNone(self.stop_live(2))
+
+        other = self.client.delete(f"/shuttle/delay-reports/{client_id}", headers={"X-Device-Id": str(uuid.uuid4())})
+        self.assertEqual(other.status_code, 404)
+
+        self.now = kst("08:49")
+        response = self.client.delete(f"/shuttle/delay-reports/{client_id}", headers={"X-Device-Id": device})
+        self.assertEqual(response.status_code, 204, response.text)
+        self.assertEqual(self.delays()["stops"], [])
+        db = self.SessionLocal()
+        try:
+            self.assertEqual(db.query(ShuttleDelayReport).count(), 0)
+        finally:
+            db.close()
+
+    def test_withdraw_after_undo_window_is_rejected(self):
+        device = str(uuid.uuid4())
+        client_id = str(uuid.uuid4())
+        self.assertEqual(self.report(device=device, client_report_id=client_id).status_code, 200)
+        self.now = kst("08:51")
+        response = self.client.delete(f"/shuttle/delay-reports/{client_id}", headers={"X-Device-Id": device})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"]["code"], "UNDO_EXPIRED")
+
+    def test_arrival_downstream_clears_not_yet_and_approaching(self):
+        self.now = kst("08:52")
+        self.assertEqual(self.report(station_id=3, report_type="NOT_YET", waited_minutes=5).status_code, 200)
+        self.assertEqual(self.report(station_id=2, mode="RIDING").status_code, 200)
+        live = self.stop_live(3)
+        self.assertEqual(live["approaching"]["from_station_id"], 2)
+        self.assertTrue(live["approaching"]["rider"])
+        self.assertEqual(live["approaching"]["eta"], kst("09:02").isoformat())
+        self.assertEqual(live["not_yet"]["since"], kst("08:47").isoformat())
+
+        self.now = kst("09:00")
+        self.assertEqual(self.report(station_id=3).status_code, 200)
+        live = self.stop_live(3)
+        self.assertIsNone(live["approaching"])
+        self.assertIsNone(live["not_yet"])
+        self.assertEqual(live["last_bus"]["at"], kst("09:00").isoformat())
+
+    def test_upstream_not_yet_and_passed_estimate(self):
+        self.now = kst("08:52")
+        self.assertEqual(self.report(station_id=2, report_type="NOT_YET", waited_minutes=5).status_code, 200)
+        upstream = self.stop_live(3)["upstream_not_yet"]
+        self.assertEqual(upstream["station_id"], 2)
+        self.assertEqual(upstream["since"], kst("08:47").isoformat())
+        self.assertIsNone(self.stop_live(3)["approaching"])
+
+        # 뒤 정류장 탑승자 제보로 정류장2를 08:50쯤 지난 것으로 본다.
+        self.now = kst("09:00")
+        self.assertEqual(self.report(station_id=3, mode="RIDING").status_code, 200)
+        live = self.stop_live(2)
+        self.assertEqual(live["passed_estimate"]["at"], kst("08:50").isoformat())
+        self.assertEqual(live["passed_estimate"]["from_station_id"], 3)
+        self.assertTrue(live["passed_estimate"]["rider"])
+        # 08:52 "안 와요"는 그 뒤에 낸 것이라 남지만, 구간은 지나간 것으로 보이는 08:50부터로 잘린다.
+        self.assertEqual(live["not_yet"]["since"], kst("08:50").isoformat())
 
     def test_station_not_on_route_and_no_run_nearby(self):
         db = self.SessionLocal()
@@ -258,10 +446,13 @@ class ShuttleDelayApiTests(unittest.TestCase):
     def test_duplicate_report_conflicts(self):
         device = str(uuid.uuid4())
         self.assertEqual(self.report(device=device, report_type="NOT_YET").status_code, 200)
-        self.now = kst("08:55")
+        self.now = kst("08:52")
         response = self.report(device=device, report_type="NOT_YET")
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()["detail"]["code"], "ALREADY_REPORTED")
+        # 5분이 지나면 더 기다린 사람이 다시 알릴 수 있다.
+        self.now = kst("08:54")
+        self.assertEqual(self.report(device=device, report_type="NOT_YET", waited_minutes=10).status_code, 200)
 
     def test_missing_or_invalid_device_id(self):
         self.assertEqual(self.report(device=False).status_code, 400)
@@ -291,9 +482,13 @@ class ShuttleDelayApiTests(unittest.TestCase):
 
         self.now = kst("08:52")
         self.assertEqual(self.report(device=device, station_id=3).status_code, 403)
-        [item] = self.client.get("/shuttle/delays", params={"date": TODAY.isoformat()}).json()["items"]
+        [item] = self.delays()["items"]
         self.assertEqual(item["reporter_count"], 1)
         self.assertFalse(item["confirmed"])
+        # 차단한 기기가 정류장3에서 본 버스는 빠지고, 다른 기기가 정류장2에서 본 버스만 다가온다.
+        live = self.stop_live(3)
+        self.assertIsNone(live["last_bus"])
+        self.assertEqual(live["approaching"]["reporters"], 1)
 
     def test_admin_hide_report_removes_it_from_aggregation(self):
         self.report()
@@ -334,11 +529,18 @@ class ShuttleDelayApiTests(unittest.TestCase):
         self.now = kst("08:38")
         response = self.report(station_id=3, report_type="PASSED_BY", mode="RIDING")
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["matched_schedule_id"], 1)
-        self.assertEqual(response.json()["item"]["status"], "skipped")
-        self.assertEqual(
-            response.json()["item"]["skipped_stops"], [{"stop_order": 3, "count": 1, "confirmed": False}]
-        )
+        self.assertEqual(self.delays()["items"], [])
+        live = self.stop_live(3)
+        self.assertEqual(live["skipped"], {"at": kst("08:38").isoformat(), "count": 1})
+
+    def test_admin_list_shows_waited_minutes_and_full(self):
+        self.report(report_type="NOT_YET", waited_minutes=10)
+        self.report(full=True)
+        listing = self.client.get(
+            "/api/admin-v2/shuttle-delays/reports", params={"date": TODAY.isoformat()}
+        ).json()["items"]
+        values = sorted((item["report_type"], item["waited_minutes"], item["is_full"]) for item in listing)
+        self.assertEqual(values, [("ARRIVED", None, True), ("NOT_YET", 10, False)])
 
 
 if __name__ == "__main__":

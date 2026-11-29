@@ -313,7 +313,15 @@ function ReportsTable({ reports, onReload }: { reports: AdminShuttleDelayReport[
               <tr key={report.id} className={`border-t border-slate-100 ${report.is_hidden ? "text-slate-400" : ""}`}>
                 <td className="py-2 pr-3 tabular-nums">{formatTime(report.observed_at)}</td>
                 <td className="py-2 pr-3">{report.route_name} · {report.station_name}</td>
-                <td className="py-2 pr-3">{reportLabels[`${report.report_type}:${report.mode}`] ?? report.report_type}</td>
+                <td className="py-2 pr-3">
+                  {reportLabels[`${report.report_type}:${report.mode}`] ?? report.report_type}
+                  {report.waited_minutes !== null ? (
+                    <span className="ml-1 text-xs text-slate-500">{report.waited_minutes}분째</span>
+                  ) : null}
+                  {report.is_full ? (
+                    <span className="ml-1 rounded bg-blue-50 px-1.5 py-0.5 text-xs text-blue-700">만차</span>
+                  ) : null}
+                </td>
                 <td className="py-2 pr-3 text-xs">
                   {report.ambiguous ? <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-700">모호</span> : null}
                   {report.matched_start_time ? `${report.matched_start_time} 회차` : report.ambiguous ? "" : "-"}

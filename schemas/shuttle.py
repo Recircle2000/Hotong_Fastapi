@@ -64,6 +64,8 @@ class JourneyOptionResponse(BaseModel):
     schedule_id: int
     route_id: int
     route_name: str
+    # 묶인 정류장(예: 천안역 아캠·천캠방향) 중 이 회차가 실제로 서는 승차 정류장
+    origin_station_id: int | None = None
     origin_arrival_time: time
     destination_arrival_time: time
     origin_stop_order: int

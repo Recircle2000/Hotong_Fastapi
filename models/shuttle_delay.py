@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -56,12 +57,21 @@ class ShuttleDelayReport(Base):
     hint_schedule_id = Column(Integer, ForeignKey("schedules.id", ondelete="SET NULL"), nullable=True)
     report_type = Column(String(16), nullable=False)
     mode = Column(String(16), nullable=False)
+    # 앱에서 누른 시각(서버가 받은 시각 − 앱이 보낸 경과 시간)
     observed_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
     device_id = Column(Integer, ForeignKey("shuttle_report_devices.id", ondelete="CASCADE"), nullable=False)
     ip_hash = Column(String(64), nullable=True)
     is_hidden = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     hidden_by_admin_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     hidden_at = Column(DateTime(timezone=True), nullable=True)
+    # "n분째 안 와요"에서 고른 기다린 시간(분). 그 시간 동안 이 노선 버스가 없었다는 뜻이다.
+    waited_minutes = Column(SmallInteger, nullable=True)
+    # 버스는 왔지만 만차라 못 탔다.
+    is_full = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    # 앱이 누를 때 만든 ID. 여러 노선에 낸 "안 와요"는 이 ID 하나로 묶이고, 재전송·취소 단위가 된다.
+    client_report_id = Column(String(36), nullable=True)
+    # 서버가 받은 시각. 취소 가능 시간을 이 값으로 잰다.
+    received_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         CheckConstraint(
@@ -74,8 +84,17 @@ class ShuttleDelayReport(Base):
             "report_type <> 'PASSED_BY' or mode = 'RIDING'",
             name="ck_shuttle_delay_reports_passed_by_riding",
         ),
+        CheckConstraint(
+            "waited_minutes is null or (report_type = 'NOT_YET' and waited_minutes between 0 and 60)",
+            name="ck_shuttle_delay_reports_waited_not_yet",
+        ),
+        CheckConstraint(
+            "not is_full or (report_type = 'ARRIVED' and mode = 'WAITING')",
+            name="ck_shuttle_delay_reports_full_arrived_waiting",
+        ),
         Index("ix_shuttle_delay_reports_date_route", "service_date", "route_id"),
         Index("ix_shuttle_delay_reports_device_date", "device_id", "service_date"),
+        Index("ix_shuttle_delay_reports_device_client", "device_id", "client_report_id"),
     )
 
 

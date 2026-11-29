@@ -35,6 +35,10 @@ export interface AdminShuttleDelayReport {
   report_type: ShuttleDelayReportType;
   mode: ShuttleDelayReportMode;
   observed_at: string;
+  // "n분째 안 와요"에서 고른 기다린 시간
+  waited_minutes: number | null;
+  // 버스는 왔지만 만차라 못 탐
+  is_full: boolean;
   hint_schedule_id: number | null;
   matched_schedule_id: number | null;
   matched_start_time: string | null;

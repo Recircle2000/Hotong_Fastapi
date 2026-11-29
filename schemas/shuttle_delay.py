@@ -1,43 +1,53 @@
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 ShuttleDelayReportType = Literal["ARRIVED", "NOT_YET", "PASSED_BY"]
 ShuttleDelayReportMode = Literal["WAITING", "RIDING"]
+# 관리자 화면은 계산한 상태를 모두 본다.
 ShuttleRunDelayStatus = Literal["cancelled", "suspected_cancelled", "delayed", "not_yet", "skipped"]
+# 앱에는 회차를 헷갈릴 일이 없는 상태만 보낸다. 미도착·만차 직행은 정류장 실시간(stops)으로 보낸다.
+ShuttlePublicRunStatus = Literal["cancelled", "suspected_cancelled", "delayed"]
+
+MAX_ROUTES_PER_REPORT = 6
 
 
 class ShuttleDelayReportRequest(BaseModel):
-    route_id: int
+    # "안 와요"는 그 정류장에서 기다리는 여정 노선 모두에 한 번에 낸다.
+    route_ids: list[int] = Field(default_factory=list)
+    # 예전 개발 빌드 호환용. route_ids로 합친다.
+    route_id: int | None = None
     station_id: int
-    # 앱에서 열어 둔 회차·정류장. 서버가 회차를 맞출 때 동점 처리용 힌트로만 쓴다.
+    # 회차 힌트는 예전 빌드 호환용으로만 받는다. 새 앱은 보내지 않는다.
     stop_order_hint: int | None = None
     hint_schedule_id: int | None = None
     report_type: ShuttleDelayReportType
     mode: ShuttleDelayReportMode
+    # "n분째 안 와요"의 기다린 시간(분)
+    waited_minutes: int | None = Field(default=None, ge=0, le=60)
+    # 버스는 왔지만 만차라 못 탐
+    full: bool = False
+    # 앱에서 누른 뒤 보내기까지 걸린 시간(초). 위치 확인·재전송으로 늦어져도 누른 시각으로 기록한다.
+    elapsed_seconds: int = Field(default=0, ge=0)
+    # 앱이 누를 때 만든 ID. 같은 ID로 다시 보내면 한 번만 저장하고, 취소 단위가 된다.
+    client_report_id: str | None = Field(default=None, max_length=36)
+
+    @model_validator(mode="after")
+    def _merge_route_ids(self):
+        merged = list(dict.fromkeys([*self.route_ids, *([self.route_id] if self.route_id is not None else [])]))
+        if not merged:
+            raise ValueError("route_ids is required")
+        if len(merged) > MAX_ROUTES_PER_REPORT:
+            raise ValueError(f"route_ids allows at most {MAX_ROUTES_PER_REPORT} routes")
+        self.route_ids = merged
+        return self
 
 
 class ShuttleStopDelay(BaseModel):
     stop_order: int
     delay_minutes: int
-
-
-class ShuttleNotYetStop(BaseModel):
-    stop_order: int
-    count: int
-    as_of: datetime
-    # 만차로 직행했을 수 있는 정류장·시간대의 제보
-    skip_possible: bool = False
-
-
-class ShuttleNotYet(BaseModel):
-    # 회차 전체 기준(서로 다른 기기 수, 마지막 제보 시각)
-    count: int
-    as_of: datetime
-    # 정류장별 내역. 정류장 S의 제보는 S와 그 뒤 정류장에만 해당한다.
-    stops: list[ShuttleNotYetStop] = []
 
 
 class ShuttleSkippedStop(BaseModel):
@@ -49,25 +59,86 @@ class ShuttleSkippedStop(BaseModel):
 class ShuttleRunDelay(BaseModel):
     schedule_id: int
     route_id: int
-    status: ShuttleRunDelayStatus
+    status: ShuttlePublicRunStatus
     # 대표 지연(분). 음수는 일찍 지나간 것. 도착 관측이 없으면 null
     delay_minutes: int | None = None
     as_of: datetime | None = None
     confirmed: bool = False
     reporter_count: int = 0
     stop_delays: list[ShuttleStopDelay] = []
-    not_yet: ShuttleNotYet | None = None
     cancel_reporter_count: int = 0
-    skipped_stops: list[ShuttleSkippedStop] = []
-    # 만차로 직행했을 수 있는 정류장에서 미도착 제보가 있음
-    skip_possible: bool = False
 
 
 class ShuttleDelayReportResponse(BaseModel):
-    matched_schedule_id: int | None = None
-    ambiguous: bool = False
-    item: ShuttleRunDelay | None = None
+    client_report_id: str
+    report_ids: list[int]
+    # 실제로 저장한 노선. 그 시간대에 이 정류장을 지나는 회차가 없는 노선은 빠진다.
+    route_ids: list[int]
     server_time: datetime
+
+
+# --- 정류장 실시간 -----------------------------------------------------------
+class ShuttleStopBus(BaseModel):
+    # 정류장에 버스가 온 시각(같은 버스로 묶은 제보 중 가장 이른 것)
+    at: datetime
+    reporters: int
+    # 탑승자 제보가 있음
+    rider: bool = False
+    # 만차라 못 탔다는 제보가 있음
+    full: bool = False
+
+
+class ShuttleStopNotYet(BaseModel):
+    # 이 시각부터 버스가 안 왔다
+    since: datetime
+    count: int
+    as_of: datetime
+
+
+class ShuttleStopApproaching(BaseModel):
+    # 앞 정류장에서 본 버스와 이 정류장 도착 예상
+    from_station_id: int
+    seen_at: datetime
+    eta: datetime
+    reporters: int
+    rider: bool = False
+    full: bool = False
+
+
+class ShuttleStopPassedEstimate(BaseModel):
+    # 뒤 정류장(from_station_id)에서 seen_at에 본 버스로 짐작한, 이 정류장을 지난 시각
+    at: datetime
+    from_station_id: int
+    seen_at: datetime
+    reporters: int
+    rider: bool = False
+
+
+class ShuttleStopUpstreamNotYet(BaseModel):
+    # 가장 가까운 앞 정류장의 "안 와요". 도착 예상은 만들지 않는다.
+    station_id: int
+    since: datetime
+    count: int
+    as_of: datetime
+
+
+class ShuttleStopSkipped(BaseModel):
+    # 만차로 이 정류장에 안 서고 지나갔다는 탑승자 제보
+    at: datetime
+    count: int
+
+
+class ShuttleStopLive(BaseModel):
+    route_id: int
+    station_id: int
+    last_bus: ShuttleStopBus | None = None
+    passed_estimate: ShuttleStopPassedEstimate | None = None
+    not_yet: ShuttleStopNotYet | None = None
+    approaching: ShuttleStopApproaching | None = None
+    upstream_not_yet: ShuttleStopUpstreamNotYet | None = None
+    skipped: ShuttleStopSkipped | None = None
+    # 지금이 만차 직행이 잦은 시간대
+    skip_possible: bool = False
 
 
 class ShuttleSkipProneStop(BaseModel):
@@ -83,6 +154,7 @@ class ShuttleDelaysResponse(BaseModel):
     server_time: datetime
     items: list[ShuttleRunDelay]
     skip_prone_stops: list[ShuttleSkipProneStop] = []
+    stops: list[ShuttleStopLive] = []
 
 
 # --- 관리자 ---------------------------------------------------------------
@@ -100,6 +172,8 @@ class AdminShuttleDelayReportItem(BaseModel):
     matched_start_time: str | None = None
     ambiguous: bool = False
     delay_minutes: int | None = None
+    waited_minutes: int | None = None
+    is_full: bool = False
     is_hidden: bool
     device_id: int
     device_label: str
