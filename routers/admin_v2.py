@@ -101,7 +101,18 @@ from services.admin_shuttle_station import (
 )
 from services.shuttle_timetable import build_admin_shuttle_timetable
 from utils.redis_client import delete_pattern
-from services.app_settings import get_taxi_setting_updated_at, is_taxi_enabled, set_taxi_enabled
+from services.app_settings import (
+    get_shuttle_delay_min_reporters,
+    get_shuttle_skip_prone_stops,
+    get_taxi_setting_updated_at,
+    is_shuttle_delay_enabled,
+    is_taxi_enabled,
+    set_shuttle_delay_enabled,
+    set_shuttle_delay_min_reporters,
+    set_shuttle_skip_prone_stops,
+    set_taxi_enabled,
+)
+from services.shuttle_delay import invalidate_shuttle_delay_cache
 from services.taxi import TaxiServiceError, cancel_party
 from utils.taxi_realtime import publish_message, publish_party_updated
 
@@ -435,6 +446,9 @@ def serialize_app_settings(db: Session) -> AdminAppSettingsResponse:
     return AdminAppSettingsResponse(
         taxi_enabled=is_taxi_enabled(db),
         taxi_updated_at=get_taxi_setting_updated_at(db),
+        shuttle_delay_report_enabled=is_shuttle_delay_enabled(db),
+        shuttle_delay_min_reporters=get_shuttle_delay_min_reporters(db),
+        shuttle_skip_prone_stops=get_shuttle_skip_prone_stops(db),
     )
 
 
@@ -453,7 +467,20 @@ def update_admin_app_settings(
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
-    set_taxi_enabled(db, payload.taxi_enabled, admin_id=current_admin.id)
+    if payload.taxi_enabled is not None:
+        set_taxi_enabled(db, payload.taxi_enabled, admin_id=current_admin.id)
+    if payload.shuttle_delay_report_enabled is not None:
+        set_shuttle_delay_enabled(db, payload.shuttle_delay_report_enabled, admin_id=current_admin.id)
+    if payload.shuttle_delay_min_reporters is not None:
+        set_shuttle_delay_min_reporters(db, payload.shuttle_delay_min_reporters, admin_id=current_admin.id)
+    if payload.shuttle_skip_prone_stops is not None:
+        set_shuttle_skip_prone_stops(
+            db,
+            [stop.model_dump() for stop in payload.shuttle_skip_prone_stops],
+            admin_id=current_admin.id,
+        )
+    # 셔틀 지연 계산 결과는 설정에 따라 달라지므로 캐시를 비운다.
+    invalidate_shuttle_delay_cache()
     return serialize_app_settings(db)
 
 

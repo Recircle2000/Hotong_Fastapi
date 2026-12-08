@@ -29,3 +29,5 @@ class BusDataHistoryItem(BaseModel):
 class AppConfigResponse(BaseModel):
     taxi_enabled: bool
     bus_data: BusDataConfig = BusDataConfig()
+    # 셔틀 지연 제보. 1.3.0 앱은 모르는 필드라 무시한다.
+    shuttle_delay_report_enabled: bool = False

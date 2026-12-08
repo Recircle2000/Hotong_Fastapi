@@ -1,5 +1,5 @@
 from collections import defaultdict
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 import logging
 import re
 from sqlalchemy import and_, func
@@ -15,6 +15,12 @@ from models.shuttle import Schedule, ScheduleStop, ShuttleStation, ShuttleRoute
 from models.schedule_types import ScheduleType, ScheduleException
 from utils.redis_client import get_cache, set_cache, delete_pattern
 from utils.serializer import serialize_models
+from schemas.shuttle_delay import (
+    ShuttleDelayReportRequest,
+    ShuttleDelayReportResponse,
+    ShuttleDelaysResponse,
+)
+from services.shuttle_delay import ShuttleDelayError, get_delays_for_date, submit_report, withdraw_report
 from schemas.shuttle import (
     JourneyDestinationResponse,
     JourneySearchResponse,
@@ -41,7 +47,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 RESOLVED_SCHEDULE_TYPE_CACHE_KEY_PREFIX = "resolved_schedule_type"
 STATION_ROUTE_MEMBERSHIPS_CACHE_KEY = "station_route_memberships:active"
-JOURNEY_CACHE_KEY_PREFIX = "shuttle_journeys:v6"
+JOURNEY_CACHE_KEY_PREFIX = "shuttle_journeys:v7"
 JOURNEY_DESTINATIONS_CACHE_KEY_PREFIX = "shuttle_journey_destinations:v6"
 STATION_DIRECTION_SUFFIX_PATTERN = re.compile(
     r"\s*[\[(]\s*(?:천캠|아캠|천안|아산)방향\s*[\])]\s*$"
@@ -370,6 +376,7 @@ def get_journeys(
         Schedule.id.label("schedule_id"),
         Schedule.route_id,
         ShuttleRoute.route_name,
+        origin_stop.station_id.label("origin_station_id"),
         origin_stop.arrival_time.label("origin_arrival_time"),
         destination_stop.arrival_time.label("destination_arrival_time"),
         origin_stop.stop_order.label("origin_stop_order"),
@@ -403,6 +410,7 @@ def get_journeys(
             "schedule_id": row.schedule_id,
             "route_id": row.route_id,
             "route_name": row.route_name,
+            "origin_station_id": row.origin_station_id,
             "origin_arrival_time": row.origin_arrival_time,
             "destination_arrival_time": row.destination_arrival_time,
             "origin_stop_order": row.origin_stop_order,
@@ -1497,3 +1505,65 @@ def get_station_schedules_by_date(
     }
     set_cache(cache_key, response)
     return response
+
+
+# --- 셔틀 지연 제보 ---------------------------------------------------------
+def _raise_shuttle_delay_error(exc: ShuttleDelayError) -> None:
+    raise HTTPException(
+        status_code=exc.status_code,
+        detail={"code": exc.code, "message": exc.message},
+    ) from exc
+
+
+@router.post("/delay-reports", response_model=ShuttleDelayReportResponse)
+def create_shuttle_delay_report(
+    payload: ShuttleDelayReportRequest,
+    request: Request,
+    x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
+    db: Session = Depends(get_db),
+):
+    """익명 정류장 제보. 위치는 앱이 기기 안에서만 확인하고 서버에는 보내지 않는다."""
+    ip = request.headers.get("x-real-ip") or (request.client.host if request.client else None)
+    try:
+        return submit_report(
+            db,
+            route_ids=payload.route_ids,
+            station_id=payload.station_id,
+            report_type=payload.report_type,
+            mode=payload.mode,
+            waited_minutes=payload.waited_minutes,
+            full=payload.full,
+            elapsed_seconds=payload.elapsed_seconds,
+            client_report_id=payload.client_report_id,
+            stop_order_hint=payload.stop_order_hint,
+            hint_schedule_id=payload.hint_schedule_id,
+            device_id_raw=x_device_id,
+            ip=ip,
+        )
+    except ShuttleDelayError as exc:
+        _raise_shuttle_delay_error(exc)
+
+
+@router.delete("/delay-reports/{client_report_id}", status_code=204)
+def delete_shuttle_delay_report(
+    client_report_id: str,
+    x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
+    db: Session = Depends(get_db),
+):
+    """방금 낸 제보 취소. 같은 기기가 2분 안에만 지울 수 있다."""
+    try:
+        withdraw_report(db, client_report_id=client_report_id, device_id_raw=x_device_id)
+    except ShuttleDelayError as exc:
+        _raise_shuttle_delay_error(exc)
+    return Response(status_code=204)
+
+
+@router.get("/delays", response_model=ShuttleDelaysResponse)
+def get_shuttle_delays(
+    response: Response,
+    service_date: date = Query(..., alias="date"),
+    db: Session = Depends(get_db),
+):
+    """그날 정류장별 실시간 제보와 회차를 헷갈릴 일 없는 회차 지연·결행. 앱이 오늘 화면에서 폴링한다."""
+    response.headers["Cache-Control"] = "no-store"
+    return get_delays_for_date(db, service_date)

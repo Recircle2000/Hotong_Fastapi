@@ -921,6 +921,11 @@ class ShuttleStationRouteMembershipTests(unittest.TestCase):
             [journey["schedule_id"] for journey in body["journeys"]],
             [3102, 3202],
         )
+        # 묶인 정류장 중 회차마다 실제로 서는 승차 정류장
+        self.assertEqual(
+            [journey["origin_station_id"] for journey in body["journeys"]],
+            [202, 203],
+        )
 
     def test_chungmu_hospital_origin_returns_both_direction_destinations(self):
         self._seed_chungmu_hospital_group_data()

@@ -122,13 +122,28 @@ class AdminTaxiPartyListResponse(BaseModel):
     next_cursor: str | None = None
 
 
+class AdminShuttleSkipProneStop(BaseModel):
+    route_id: int
+    station_id: int
+    # 적용 시간대(KST, HH:MM)
+    start: str = Field(..., pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    end: str = Field(..., pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
 class AdminAppSettingsResponse(BaseModel):
     taxi_enabled: bool
     taxi_updated_at: datetime | None = None
+    shuttle_delay_report_enabled: bool = False
+    shuttle_delay_min_reporters: int = 2
+    shuttle_skip_prone_stops: list[AdminShuttleSkipProneStop] = []
 
 
 class AdminAppSettingsUpdateRequest(BaseModel):
-    taxi_enabled: bool
+    # 들어온 값만 바꾼다. 기존 화면은 taxi_enabled만 보낸다.
+    taxi_enabled: bool | None = None
+    shuttle_delay_report_enabled: bool | None = None
+    shuttle_delay_min_reporters: int | None = Field(default=None, ge=1, le=10)
+    shuttle_skip_prone_stops: list[AdminShuttleSkipProneStop] | None = None
 
 
 class AdminTaxiPartyCancelRequest(BaseModel):
