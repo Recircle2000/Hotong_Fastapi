@@ -1,7 +1,7 @@
 """Add the public notice-images bucket for images in notice bodies.
 
-Revision ID: a7b8c9d0e1f2
-Revises: f3a4b5c6d7e8
+Revision ID: c0d1e2f3a4b5
+Revises: b8c9d0e1f2a3
 Create Date: 2026-12-09 00:00:00.000000
 """
 
@@ -10,8 +10,8 @@ from typing import Sequence, Union
 from alembic import op
 
 
-revision: str = "a7b8c9d0e1f2"
-down_revision: Union[str, None] = "f3a4b5c6d7e8"
+revision: str = "c0d1e2f3a4b5"
+down_revision: Union[str, None] = "b8c9d0e1f2a3"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

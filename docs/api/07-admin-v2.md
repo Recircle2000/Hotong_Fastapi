@@ -229,7 +229,7 @@ sequenceDiagram
 - 움직이는 GIF·WebP·PNG는 프레임과 프레임별 표시 시간을 유지한다.
 - 실제로 디코딩되지 않으면 거절한다. 해상도는 3,000만 화소까지, 움직이는 이미지는 300프레임·전체 1억 화소까지만 받는다.
 저장 경로는 `notices/{uuid}.{형식}` / `emergency-notices/{uuid}.{형식}` 이고 원본 파일명은 쓰지 않는다.
-업로드는 서버가 `SUPABASE_SERVICE_ROLE_KEY` 로만 한다. 버킷에도 같은 크기·형식 제한이 걸려 있다(alembic `a7b8c9d0e1f2`).
+업로드는 서버가 `SUPABASE_SERVICE_ROLE_KEY` 로만 한다. 버킷에도 같은 크기·형식 제한이 걸려 있다(alembic `c0d1e2f3a4b5`).
 
 **처리 순서**: 관리자 인증(세션 쿠키 또는 관리자 JWT)을 먼저 확인하고, 통과한 요청만 본문을 읽는다.
 `File()`/`Form()` 파라미터를 쓰면 FastAPI가 인증 전에 본문을 임시 파일로 받아 두므로 일부러 직접 파싱한다.
