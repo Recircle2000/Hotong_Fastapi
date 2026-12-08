@@ -1,7 +1,17 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from fastapi.security import OAuth2PasswordBearer
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -13,6 +23,7 @@ from schemas.admin_v2 import (
     AdminEmergencyNoticeResponse,
     AdminLoginRequest,
     AdminLogoutResponse,
+    AdminNoticeImageResponse,
     AdminNoticePayload,
     AdminNoticeResponse,
     AdminSessionResponse,
@@ -72,6 +83,14 @@ from services.admin_notice import (
     serialize_notice,
     update_admin_notice,
 )
+from services.notice_image import (
+    MAX_UPLOAD_REQUEST_BYTES,
+    TOO_LARGE_MESSAGE,
+    NoticeImageError,
+    cleanup_unused_notice_images,
+    handle_notice_image_upload,
+)
+from services.supabase_storage import StorageError
 from services.admin_shuttle_station import (
     SHUTTLE_STATION_NOT_FOUND_MESSAGE,
     create_admin_shuttle_station,
@@ -158,6 +177,7 @@ async def get_admin_v2_notices(
 @router.post("/notices", response_model=AdminNoticeResponse, status_code=status.HTTP_201_CREATED)
 async def create_admin_v2_notice(
     payload: AdminNoticePayload,
+    background_tasks: BackgroundTasks,
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
@@ -169,6 +189,7 @@ async def create_admin_v2_notice(
         notice_type=payload.notice_type,
         is_pinned=payload.is_pinned,
     )
+    background_tasks.add_task(cleanup_unused_notice_images)
     return serialize_notice(notice)
 
 
@@ -176,6 +197,7 @@ async def create_admin_v2_notice(
 async def update_admin_v2_notice(
     notice_id: int,
     payload: AdminNoticePayload,
+    background_tasks: BackgroundTasks,
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
@@ -190,19 +212,57 @@ async def update_admin_v2_notice(
     )
     if not notice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="공지사항을 찾을 수 없습니다.")
+    background_tasks.add_task(cleanup_unused_notice_images)
     return serialize_notice(notice)
 
 
 @router.delete("/notices/{notice_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_admin_v2_notice(
     notice_id: int,
+    background_tasks: BackgroundTasks,
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
     del current_admin
     if not delete_admin_notice(db, notice_id=notice_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="공지사항을 찾을 수 없습니다.")
+    background_tasks.add_task(cleanup_unused_notice_images)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/notice-images",
+    response_model=AdminNoticeImageResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_admin_v2_notice_image(
+    request: Request,
+    current_admin: User = Depends(get_admin_api_user),
+):
+    """편집기에서 고른 이미지를 notice-images 버킷에 올리고 공개 URL을 돌려준다.
+
+    요청 본문: multipart/form-data, `kind`(notice|emergency)와 `file`.
+    File()/Form() 파라미터로 받으면 FastAPI가 인증보다 먼저 본문을 읽어 임시 파일에 쓰므로,
+    인증을 통과한 뒤에 직접 읽는다.
+    """
+    del current_admin
+    content_length = request.headers.get("content-length", "")
+    if content_length.isdigit() and int(content_length) > MAX_UPLOAD_REQUEST_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=TOO_LARGE_MESSAGE)
+
+    form = await request.form(max_files=1, max_fields=1, max_part_size=1024)
+    try:
+        uploaded = await run_in_threadpool(handle_notice_image_upload, form.get("kind"), form.get("file"))
+    except NoticeImageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="이미지를 저장소에 올리지 못했습니다.",
+        ) from exc
+    finally:
+        await form.close()
+    return AdminNoticeImageResponse(**uploaded)
 
 
 @router.get("/emergency-notices", response_model=list[AdminEmergencyNoticeResponse])
@@ -224,6 +284,7 @@ async def get_admin_v2_emergency_notices(
 )
 async def create_admin_v2_emergency_notice(
     payload: AdminEmergencyNoticePayload,
+    background_tasks: BackgroundTasks,
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
@@ -236,6 +297,7 @@ async def create_admin_v2_emergency_notice(
         created_at=payload.created_at,
         end_at=payload.end_at,
     )
+    background_tasks.add_task(cleanup_unused_notice_images)
     return serialize_emergency_notice(notice)
 
 
@@ -243,6 +305,7 @@ async def create_admin_v2_emergency_notice(
 async def update_admin_v2_emergency_notice(
     notice_id: int,
     payload: AdminEmergencyNoticePayload,
+    background_tasks: BackgroundTasks,
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
@@ -256,12 +319,14 @@ async def update_admin_v2_emergency_notice(
         created_at=payload.created_at,
         end_at=payload.end_at,
     )
+    background_tasks.add_task(cleanup_unused_notice_images)
     return serialize_emergency_notice(notice)
 
 
 @router.delete("/emergency-notices/{notice_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_admin_v2_emergency_notice(
     notice_id: int,
+    background_tasks: BackgroundTasks,
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
@@ -271,6 +336,7 @@ async def delete_admin_v2_emergency_notice(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="긴급공지 정보를 찾을 수 없습니다.",
         )
+    background_tasks.add_task(cleanup_unused_notice_images)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

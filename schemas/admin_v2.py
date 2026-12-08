@@ -41,6 +41,11 @@ class AdminNoticeResponse(BaseModel):
     created_at: datetime | None
 
 
+class AdminNoticeImageResponse(BaseModel):
+    url: str
+    path: str
+
+
 class AdminEmergencyNoticePayload(BaseModel):
     category: str = Field(..., min_length=1)
     title: str = Field(..., min_length=1, max_length=255)
