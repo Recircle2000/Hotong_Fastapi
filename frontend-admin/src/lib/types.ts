@@ -20,6 +20,13 @@ export interface Notice {
   created_at: string | null;
 }
 
+export type NoticeImageKind = "notice" | "emergency";
+
+export interface NoticeImage {
+  url: string;
+  path: string;
+}
+
 export interface NoticePayload {
   title: string;
   content: string;

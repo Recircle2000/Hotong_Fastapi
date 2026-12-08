@@ -5,6 +5,12 @@ declare module "@toast-ui/editor" {
     initialEditType?: "markdown" | "wysiwyg";
     initialValue?: string;
     previewStyle?: "tab" | "vertical";
+    hooks?: {
+      addImageBlobHook?: (
+        blob: Blob | File,
+        callback: (url: string, text?: string) => void,
+      ) => void;
+    };
   };
 
   export class Editor {

@@ -470,6 +470,7 @@ export function EmergencyNoticePage() {
             <div>
               <div className="mb-2 text-sm font-medium text-slate-700">내용</div>
               <ToastEditor
+                imageKind="emergency"
                 value={formState.content}
                 onChange={(content) =>
                   setFormState((current) => ({

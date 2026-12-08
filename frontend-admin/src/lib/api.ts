@@ -14,6 +14,8 @@ import type {
   EmergencyNotice,
   EmergencyNoticePayload,
   Notice,
+  NoticeImage,
+  NoticeImageKind,
   NoticePayload,
   SessionResponse,
 } from "./types";
@@ -124,6 +126,16 @@ export function updateNotice(id: number, payload: NoticePayload) {
 export function deleteNotice(id: number) {
   return apiRequest<void>(`/notices/${id}`, {
     method: "DELETE",
+  });
+}
+
+export function uploadNoticeImage(file: Blob, kind: NoticeImageKind) {
+  const form = new FormData();
+  form.append("kind", kind);
+  form.append("file", file, file instanceof File ? file.name : "image");
+  return apiRequest<NoticeImage>("/notice-images", {
+    method: "POST",
+    body: form,
   });
 }
 
