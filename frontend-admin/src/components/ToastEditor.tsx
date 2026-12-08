@@ -1,11 +1,14 @@
 import { useEffect, useRef } from "react";
 import { Editor, type EditorOptions } from "@toast-ui/editor";
 import { uploadNoticeImage } from "../lib/api";
+import { shrinkImageForUpload } from "../lib/imageResize";
 import type { NoticeImageKind } from "../lib/types";
 import { useToast } from "../toast/ToastProvider";
 
 // 서버(services/notice_image.py)와 같은 제한. 서버가 다시 검사하므로 여기서는 빠른 안내용이다.
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+// 줄이기 전 원본은 이보다 커도 되지만, 브라우저가 지나치게 큰 파일을 펼치지 않게 막는다.
+const MAX_SOURCE_BYTES = 30 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 
 type ToastEditorProps = {
@@ -71,12 +74,23 @@ export function ToastEditor({
             notify("JPG, PNG, WebP, GIF 이미지만 올릴 수 있습니다.", "error");
             return;
           }
-          if (blob.size > MAX_IMAGE_BYTES) {
-            notify("이미지는 5MB 이하만 올릴 수 있습니다.", "error");
+          if (blob.size > MAX_SOURCE_BYTES) {
+            notify("이미지는 30MB 이하만 고를 수 있습니다.", "error");
             return;
           }
           notify("이미지를 올리는 중입니다.", "info");
-          uploadNoticeImage(blob, kind)
+          // 긴 변 2048px로 줄인 뒤 올린다. 크기 제한은 줄인 결과로 판단한다.
+          shrinkImageForUpload(blob)
+            .then((prepared) => {
+              if (prepared.size > MAX_IMAGE_BYTES) {
+                throw new Error("이미지는 5MB 이하만 올릴 수 있습니다.");
+              }
+              const named =
+                prepared !== blob && blob instanceof File
+                  ? new File([prepared], blob.name, { type: prepared.type })
+                  : prepared;
+              return uploadNoticeImage(named, kind);
+            })
             .then((uploaded) => {
               callback(uploaded.url, imageAltText(blob));
             })

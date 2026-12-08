@@ -212,6 +212,8 @@ sequenceDiagram
 공지·긴급공지 편집기에서 넣는 이미지를 Supabase Storage 공개 버킷 `notice-images` 에 올리고 공개 URL을 돌려준다.
 편집기(Toast UI의 `addImageBlobHook`)가 이 URL을 본문에 `![설명](url)` 로 넣으므로, 이미지는 공지 `content` 마크다운 안에 URL로 저장된다. 별도 DB 컬럼은 없다.
 
+**편집기 쪽 처리**(`frontend-admin/src/lib/imageResize.ts`): 올리기 전에 브라우저가 JPEG·PNG·WebP를 긴 변 2048px로 줄이고(EXIF 회전 반영, 캔버스로 다시 만들어 메타데이터 없음), 줄인 결과가 5MB 이하인지 본다. 원본은 30MB까지 고를 수 있다. GIF와 브라우저가 읽지 못하는 파일은 그대로 보내 서버가 판단한다. 서버 처리·한도는 이와 별개로 항상 적용된다(API를 직접 부르는 경우 대비).
+
 - **소스**: [routers/admin_v2.py:235](../../routers/admin_v2.py) → `services/notice_image.py`, `services/supabase_storage.py`
 - **요청**: `multipart/form-data`
 
