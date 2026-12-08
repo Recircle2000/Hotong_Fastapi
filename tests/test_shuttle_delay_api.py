@@ -254,6 +254,30 @@ class ShuttleDelayApiTests(unittest.TestCase):
         self.report()
         self.assertNotIn(f"shuttle_delays:v3:{TODAY.isoformat()}", self.redis.store)
 
+    def test_local_cache_hit_does_not_extend_expiry(self):
+        self.report()
+        key = f"shuttle_delays:v3:{TODAY.isoformat()}"
+        clock = [1000.0]
+        with patch("services.shuttle_delay.time_module.monotonic", side_effect=lambda: clock[0]):
+            self.delays()
+            expires = shuttle_delay._local_cache[key][1]
+            # 만료 전에 계속 폴링해도 만료 시각은 그대로여야 시간이 지나며 바뀌는 상태가 다시 계산된다.
+            clock[0] += shuttle_delay.LOCAL_CACHE_TTL_SECONDS - 1
+            self.delays()
+            self.assertEqual(shuttle_delay._local_cache[key][1], expires)
+            clock[0] += 2
+            self.delays()
+            self.assertGreater(shuttle_delay._local_cache[key][1], expires)
+
+    def test_local_cache_drops_expired_dates(self):
+        clock = [1000.0]
+        with patch("services.shuttle_delay.time_module.monotonic", side_effect=lambda: clock[0]):
+            for offset in range(5):
+                self.client.get("/shuttle/delays", params={"date": (TODAY + timedelta(days=offset + 1)).isoformat()})
+            clock[0] += shuttle_delay.LOCAL_CACHE_TTL_SECONDS + 1
+            self.delays()
+        self.assertEqual(list(shuttle_delay._local_cache), [f"shuttle_delays:v3:{TODAY.isoformat()}"])
+
     def test_not_yet_since_survives_serialization_and_cache(self):
         response = self.report(report_type="NOT_YET", waited_minutes=10)
         self.assertEqual(response.status_code, 200, response.text)
@@ -466,6 +490,16 @@ class ShuttleDelayApiTests(unittest.TestCase):
             self.now = kst(f"08:{40 + minute}")
             codes.append(self.report(device=device, station_id=1 + minute % 3).status_code)
         self.assertIn(429, codes)
+
+    def test_rate_limit_keys_are_capped(self):
+        with patch.object(shuttle_delay, "_MAX_TRACKED_KEYS", 3):
+            for index in range(10):
+                self.assertTrue(shuttle_delay._hit(f"device:{index}", 6, 1000.0 + index))
+            self.assertEqual(list(shuttle_delay._rate_buckets), ["device:7", "device:8", "device:9"])
+            # 다시 쓴 키는 뒤로 가서 가장 나중에 버려진다.
+            shuttle_delay._hit("device:7", 6, 1100.0)
+            shuttle_delay._hit("device:new", 6, 1101.0)
+            self.assertEqual(list(shuttle_delay._rate_buckets), ["device:9", "device:7", "device:new"])
 
     def test_shared_ip_is_not_limited_like_a_device(self):
         codes = [self.report(ip="198.51.100.1").status_code for _ in range(20)]

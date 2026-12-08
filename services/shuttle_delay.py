@@ -12,12 +12,13 @@ import logging
 import os
 import time as time_module
 import uuid
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models import ShuttleDelayReport, ShuttleReportDevice, ShuttleRunOverride
@@ -105,7 +106,9 @@ def hash_identifier(value: str) -> str:
 
 # --- 레이트 리밋 -----------------------------------------------------------
 # 통신사 CGNAT·캠퍼스 Wi-Fi로 IP를 여럿이 함께 쓰므로 IP 한도는 폭주 방지용으로만 크게 둔다.
-_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+# 최근에 쓴 키가 뒤로 가도록 순서를 유지하고, 키가 너무 많아지면 가장 오래 안 쓴 키부터 버린다.
+# (기기 ID는 앱이 만드는 값이라 새 ID를 계속 보내면 키가 끝없이 늘 수 있다.)
+_rate_buckets: OrderedDict[str, deque[float]] = OrderedDict()
 
 
 def clear_rate_limits() -> None:
@@ -113,15 +116,18 @@ def clear_rate_limits() -> None:
 
 
 def _hit(key: str, limit: int, now: float) -> bool:
-    bucket = _rate_buckets[key]
+    bucket = _rate_buckets.get(key)
+    if bucket is None:
+        bucket = _rate_buckets[key] = deque()
+    else:
+        _rate_buckets.move_to_end(key)
     while bucket and bucket[0] <= now - RATE_LIMIT_WINDOW_SECONDS:
         bucket.popleft()
     if len(bucket) >= limit:
         return False
     bucket.append(now)
-    if len(_rate_buckets) > _MAX_TRACKED_KEYS:
-        for stale in [k for k, items in _rate_buckets.items() if not items or items[-1] <= now - RATE_LIMIT_WINDOW_SECONDS]:
-            _rate_buckets.pop(stale, None)
+    while len(_rate_buckets) > _MAX_TRACKED_KEYS:
+        _rate_buckets.popitem(last=False)
     return True
 
 
@@ -380,6 +386,25 @@ def _override_only_items(db: Session, service_date: date) -> list[dict]:
     ]
 
 
+def _compute_public_payload(db: Session, service_date: date, now: datetime) -> dict:
+    if service_date == now.date():
+        results = compute_delays_for_date(db, service_date, now=now).values()
+        return {
+            "items": [_serialize_item(item) for result in results for item in result.items if is_public_item(item)],
+            "stops": [_serialize_stop(stop) for result in results for stop in result.stops],
+        }
+    # 오늘이 아니면 제보는 의미가 없고, 관리자가 미리 지정한 결행만 보여 준다.
+    return {"items": _override_only_items(db, service_date), "stops": []}
+
+
+def _store_local_cache(key: str, payload: dict) -> None:
+    now = time_module.monotonic()
+    # 날짜는 앱이 마음대로 보낼 수 있으므로 만료된 날짜 키는 쓸 때마다 치운다.
+    for stale in [k for k, (_, expires) in _local_cache.items() if expires <= now]:
+        _local_cache.pop(stale, None)
+    _local_cache[key] = (payload, now + LOCAL_CACHE_TTL_SECONDS)
+
+
 def get_delays_for_date(db: Session, service_date: date) -> dict:
     """앱이 폴링하는 회차 상태와 정류장 실시간. 기능이 꺼져 있으면 빈 목록."""
     now = now_kst()
@@ -398,20 +423,14 @@ def get_delays_for_date(db: Session, service_date: date) -> dict:
     payload: dict | None = None
     if cached is not None and cached[1] > time_module.monotonic():
         payload = cached[0]
-    if payload is None:
+    else:
+        # 로컬 캐시에서 읽었을 때는 만료 시각을 늘리지 않는다. 늘리면 계속 폴링되는 동안
+        # 결행 의심처럼 시간이 지나며 바뀌는 상태가 새로 계산되지 않는다.
         payload = get_cache(key)
-    if payload is None:
-        if service_date == now.date():
-            results = compute_delays_for_date(db, service_date, now=now).values()
-            payload = {
-                "items": [_serialize_item(item) for result in results for item in result.items if is_public_item(item)],
-                "stops": [_serialize_stop(stop) for result in results for stop in result.stops],
-            }
-        else:
-            # 오늘이 아니면 제보는 의미가 없고, 관리자가 미리 지정한 결행만 보여 준다.
-            payload = {"items": _override_only_items(db, service_date), "stops": []}
-        set_cache(key, payload, expire=DELAYS_CACHE_TTL_SECONDS)
-    _local_cache[key] = (payload, time_module.monotonic() + LOCAL_CACHE_TTL_SECONDS)
+        if payload is None:
+            payload = _compute_public_payload(db, service_date, now)
+            set_cache(key, payload, expire=DELAYS_CACHE_TTL_SECONDS)
+        _store_local_cache(key, payload)
     return {
         "date": service_date.isoformat(),
         "enabled": True,
@@ -437,7 +456,13 @@ def _get_or_create_device(db: Session, device_hash: str) -> ShuttleReportDevice:
     if device is None:
         device = ShuttleReportDevice(device_hash=device_hash)
         db.add(device)
-        db.flush()
+        try:
+            db.flush()
+        except IntegrityError:
+            # 같은 기기의 첫 제보가 동시에 두 번 오면(재전송·두 번 누름) 한쪽이 먼저 만든다.
+            # 이 시점까지 세션에는 조회만 있었으므로 되돌리고 만들어진 행을 다시 읽는다.
+            db.rollback()
+            device = db.query(ShuttleReportDevice).filter(ShuttleReportDevice.device_hash == device_hash).one()
     return device
 
 
