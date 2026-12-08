@@ -120,6 +120,8 @@ class ShuttleStopUpstreamNotYet(BaseModel):
     since: datetime
     count: int
     as_of: datetime
+    # 앞 정류장에서 이 정류장까지 시간표 소요(분)
+    travel_minutes: int = 0
 
 
 class ShuttleStopSkipped(BaseModel):

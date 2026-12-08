@@ -388,6 +388,7 @@ class ShuttleDelayApiTests(unittest.TestCase):
         upstream = self.stop_live(3)["upstream_not_yet"]
         self.assertEqual(upstream["station_id"], 2)
         self.assertEqual(upstream["since"], kst("08:47").isoformat())
+        self.assertEqual(upstream["travel_minutes"], 10)
         self.assertIsNone(self.stop_live(3)["approaching"])
 
         # 뒤 정류장 탑승자 제보로 정류장2를 08:50쯤 지난 것으로 본다.

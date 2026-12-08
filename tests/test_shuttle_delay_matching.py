@@ -558,9 +558,10 @@ class StopLiveTests(unittest.TestCase):
         ]
         live = self.live(observations)
         self.assertEqual(
-            live[3]["upstream_not_yet"], {"station_id": 2, "since": at("08:53"), "count": 1, "as_of": at("08:58")}
+            live[3]["upstream_not_yet"], {"station_id": 2, "since": at("08:53"), "count": 1, "as_of": at("08:58"), "travel_minutes": 10}
         )
         self.assertEqual(live[4]["upstream_not_yet"]["station_id"], 2)
+        self.assertEqual(live[4]["upstream_not_yet"]["travel_minutes"], 20)
         self.assertEqual(live[2]["upstream_not_yet"]["station_id"], 1)
         self.assertIsNone(live[1]["upstream_not_yet"])
         # 정류장2가 기다리기 시작한 뒤의 버스가 여기 왔으면 정류장2 것은 알리지 않는다.

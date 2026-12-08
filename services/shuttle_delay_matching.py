@@ -964,12 +964,14 @@ def _upstream_not_yet(
             best = (travel, upstream_id, not_yet)
     if best is None:
         return None
-    _, upstream_id, not_yet = best
+    travel, upstream_id, not_yet = best
     return {
         "station_id": upstream_id,
         "since": not_yet["since"],
         "count": not_yet["count"],
         "as_of": not_yet["as_of"],
+        # 앞 정류장에서 여기까지 시간표 소요(분). 앱이 이 알림을 어느 회차에 붙일지 고르는 데 쓴다.
+        "travel_minutes": int(travel.total_seconds() // 60),
     }
 
 
