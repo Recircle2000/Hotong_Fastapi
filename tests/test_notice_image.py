@@ -178,6 +178,51 @@ class SanitizeTests(unittest.TestCase):
         image = assert_no_private_metadata(self, notice_image.sanitize_image(body, "webp"))
         self.assertEqual(image.n_frames, 3)
 
+    def test_fit_within_keeps_ratio_and_small_sizes(self):
+        self.assertEqual(notice_image.fit_within((4000, 3000)), (2048, 1536))
+        self.assertEqual(notice_image.fit_within((1000, 5000)), (410, 2048))
+        self.assertEqual(notice_image.fit_within((800, 600)), (800, 600))
+
+    def big_landscape(self, width: int = 4096, height: int = 2048) -> Image.Image:
+        image = Image.new("RGB", (width, height), "blue")
+        image.paste("red", (0, 0, width // 2, height))
+        return image
+
+    def test_large_rotated_jpeg_is_downscaled_after_rotation(self):
+        body = encode(self.big_landscape(), "JPEG", exif=private_exif(orientation=6))
+        image = assert_no_private_metadata(self, notice_image.sanitize_image(body, "jpg"))
+        # 4096x2048 가로 사진을 세로로 돌리고 긴 변 2048로 줄인다.
+        self.assertEqual(image.size, (1024, 2048))
+        red, _, blue = image.convert("RGB").getpixel((512, 100))
+        self.assertGreater(red, 200)
+        self.assertLess(blue, 60)
+
+    def test_jpeg_is_decoded_at_reduced_scale(self):
+        body = encode(self.big_landscape(), "JPEG")
+        with mock.patch.object(Image.Image, "thumbnail", autospec=True, side_effect=Image.Image.thumbnail) as thumbnail:
+            notice_image.sanitize_image(body, "jpg")
+        # draft 덕분에 축소 직전 이미지는 원본(4096x2048)이 아니라 1/2 크기다.
+        decoded = thumbnail.call_args.args[0]
+        self.assertEqual(decoded.size, (2048, 1024))
+
+    def test_large_png_and_webp_are_downscaled(self):
+        for fmt, ext in (("PNG", "png"), ("WEBP", "webp")):
+            with self.subTest(fmt=fmt):
+                body = encode(self.big_landscape(3000, 1000), fmt)
+                image = Image.open(BytesIO(notice_image.sanitize_image(body, ext)))
+                self.assertEqual(image.size, (2048, 683))
+                self.assertEqual(image.format, fmt)
+
+    def test_jpeg_has_higher_pixel_limit_than_other_formats(self):
+        jpeg = encode(landscape(), "JPEG")
+        with mock.patch.object(notice_image, "MAX_PIXELS", 10):
+            notice_image.sanitize_image(jpeg, "jpg")
+            with self.assertRaises(notice_image.NoticeImageError):
+                notice_image.sanitize_image(REAL_PNG, "png")
+        with mock.patch.object(notice_image, "MAX_JPEG_PIXELS", 10):
+            with self.assertRaises(notice_image.NoticeImageError):
+                notice_image.sanitize_image(jpeg, "jpg")
+
     def test_rejects_corrupt_and_mismatched_files(self):
         with self.assertRaises(notice_image.NoticeImageError) as corrupt:
             notice_image.sanitize_image(PNG, "png")

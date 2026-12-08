@@ -4,8 +4,11 @@
 편집기는 그 URL을 마크다운(`![](url)`)으로 본문에 넣으므로 DB에는 별도 컬럼이 없다.
 
 올리기 전에 Pillow로 다시 저장한다. 휴대폰 사진의 EXIF(촬영 위치·기기 정보)·XMP·주석을 버리고,
-EXIF 회전 정보는 픽셀에 반영해 세로 사진이 눕지 않게 한다. 실제로 디코딩되지 않는 파일과
-해상도·프레임이 지나치게 큰 파일(앱에서 펼치면 메모리를 많이 쓰는 이미지)도 여기서 거절한다.
+EXIF 회전 정보는 픽셀에 반영해 세로 사진이 눕지 않게 한다. 정지 이미지는 긴 변을 2048px로 줄인다.
+실제로 디코딩되지 않는 파일과 해상도·프레임이 지나치게 큰 파일도 여기서 거절한다.
+
+운영 서버 메모리가 412MB 정도라 처리 메모리를 작게 유지한다. JPEG은 DCT 단계에서 1/2~1/8로 줄여
+디코딩(draft)하고, 축소를 회전보다 먼저 해서 큰 이미지의 복사본을 만들지 않는다.
 
 정리는 참조 기반으로 한다. 두 공지 테이블 본문 어디에도 URL이 없고, 올린 지 하루가 지난 파일만 지운다.
 수정 때 뺀 이미지, 삭제된 공지의 이미지, 올려 놓고 저장하지 않은 초안 이미지를 한 규칙으로 처리하고,
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import uuid
 from collections.abc import Callable
 from io import BytesIO
@@ -43,10 +47,19 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 # multipart 경계·헤더·kind 필드 몫으로 여유를 조금 둔다. Content-Length가 이보다 크면 본문을 읽지 않고 거절한다.
 MAX_UPLOAD_REQUEST_BYTES = MAX_IMAGE_BYTES + 64 * 1024
 ORPHAN_GRACE_PERIOD = timedelta(hours=24)
-# 2,400만 화소 휴대폰 사진(5712x4284)은 통과하는 정도. 처리 중 메모리는 대략 화소 수 × 3~4바이트 × 2다.
-MAX_PIXELS = 30_000_000
+# 정지 이미지는 긴 변을 이 크기까지 줄여 저장한다(앱 화면에는 충분하고, 내려받는 용량도 준다).
+MAX_OUTPUT_SIDE = 2048
+# 아래 한도는 처리 중 최대 메모리를 재서 정했다(2026-12-09, Pillow 13).
+# JPEG은 줄여서 디코딩하므로 원본 화소가 커도 메모리가 적다: 2,400만 화소 +56MB, 4,800만 화소 +87MB.
+MAX_JPEG_PIXELS = 50_000_000
+# PNG·WebP·GIF는 원본 크기로 디코딩하고, 축소할 때 복사본이 생긴다.
+# 4K(830만 화소)에서 PNG RGBA +94MB, WebP +135MB였다. 600만 화소면 대략 70~100MB.
+MAX_PIXELS = 6_000_000
+# 움직이는 이미지는 줄이지 않는다. GIF 저장기가 모든 프레임을 들고 있어 전체 화소 ≈ 메모리(바이트)다.
 MAX_ANIMATION_FRAMES = 300
-MAX_ANIMATION_TOTAL_PIXELS = 100_000_000
+MAX_ANIMATION_TOTAL_PIXELS = 30_000_000
+# 한 프로세스에서 이미지 처리는 한 번에 하나만 한다. 동시에 올리면 메모리가 겹쳐 쌓이지 않게 차례를 기다린다.
+_PROCESSING_SLOT = threading.BoundedSemaphore(1)
 JPEG_QUALITY = 90
 WEBP_QUALITY = 90
 
@@ -73,7 +86,7 @@ EMPTY_FILE_MESSAGE = "빈 파일은 올릴 수 없습니다."
 TOO_LARGE_MESSAGE = "이미지는 5MB 이하만 올릴 수 있습니다."
 UNSUPPORTED_TYPE_MESSAGE = "JPG, PNG, WebP, GIF 이미지만 올릴 수 있습니다."
 UNREADABLE_MESSAGE = "이미지 파일을 읽을 수 없습니다. 손상되지 않은 파일인지 확인해 주세요."
-TOO_MANY_PIXELS_MESSAGE = "이미지 해상도가 너무 큽니다. 3,000만 화소 이하로 줄여서 올려 주세요."
+TOO_MANY_PIXELS_MESSAGE = "이미지 해상도가 너무 큽니다. 크기를 줄여서 올려 주세요."
 TOO_MANY_FRAMES_MESSAGE = "움직이는 이미지의 프레임이 너무 많거나 큽니다."
 
 # 확장자 ↔ Pillow 형식 이름. 휴대폰 JPEG은 깊이·HDR 맵이 붙은 MPO로 열리기도 한다(JPEG 오프너가 MPO로 연다).
@@ -111,11 +124,28 @@ def read_limited(stream: BinaryIO, limit: int = MAX_IMAGE_BYTES) -> bytes:
     return body
 
 
+def fit_within(size: tuple[int, int], max_side: int = MAX_OUTPUT_SIDE) -> tuple[int, int]:
+    """비율을 유지한 채 긴 변이 max_side 이하가 되는 크기. 이미 작으면 그대로."""
+    width, height = size
+    longest = max(width, height)
+    if longest <= max_side:
+        return width, height
+    scale = max_side / longest
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
 def _save_still(image: Image.Image, extension: str) -> bytes:
     icc_profile = image.info.get("icc_profile")
     transparency = image.info.get("transparency")
-    # MPO는 첫 장(본 사진)만 쓴다. exif_transpose는 회전을 반영한 새 이미지를 돌려준다.
+    # MPO는 첫 장(본 사진)만 쓴다.
     image.seek(0)
+    target = fit_within(image.size)
+    if extension == "jpg":
+        # 목표 크기 이상을 유지하는 가장 작은 배율(1/2, 1/4, 1/8)로 디코딩한다.
+        image.draft(None, target)
+    # 축소를 먼저 한다. 회전(exif_transpose)은 복사본을 만들므로 작아진 이미지에서 해야 메모리가 적다.
+    # 회전해도 긴 변 기준 제한은 같다.
+    image.thumbnail((MAX_OUTPUT_SIDE, MAX_OUTPUT_SIDE), Image.Resampling.LANCZOS, reducing_gap=None)
     still = ImageOps.exif_transpose(image)
     # 원본에서 넘어온 exif·xmp·comment 등을 저장기가 다시 쓰지 않게 비운다.
     still.info = {}
@@ -163,14 +193,16 @@ def _save_animation(image: Image.Image, extension: str) -> bytes:
 
 
 def sanitize_image(body: bytes, extension: str) -> bytes:
-    """회전을 반영하고 메타데이터를 버린 채 같은 형식으로 다시 저장한다."""
+    """회전을 반영하고 메타데이터를 버린 채(정지 이미지는 줄여서) 같은 형식으로 다시 저장한다."""
     try:
-        with Image.open(BytesIO(body), formats=PIL_OPEN_FORMATS[extension]) as image:
+        with _PROCESSING_SLOT, Image.open(BytesIO(body), formats=PIL_OPEN_FORMATS[extension]) as image:
             width, height = image.size
-            if width * height > MAX_PIXELS:
+            pixel_limit = MAX_JPEG_PIXELS if extension == "jpg" else MAX_PIXELS
+            if width * height > pixel_limit:
                 raise NoticeImageError(TOO_MANY_PIXELS_MESSAGE, status_code=413)
             frame_count = getattr(image, "n_frames", 1)
             # JPEG(MPO)의 추가 장은 깊이·HDR 맵이라 애니메이션이 아니다.
+            # 움직이는 이미지는 줄이지 않고, 프레임 수·전체 화소로만 제한한다.
             if frame_count > 1 and extension != "jpg":
                 if frame_count > MAX_ANIMATION_FRAMES or width * height * frame_count > MAX_ANIMATION_TOTAL_PIXELS:
                     raise NoticeImageError(TOO_MANY_FRAMES_MESSAGE, status_code=413)
