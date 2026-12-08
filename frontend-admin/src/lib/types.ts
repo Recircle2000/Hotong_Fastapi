@@ -20,6 +20,13 @@ export interface Notice {
   created_at: string | null;
 }
 
+export type NoticeImageKind = "notice" | "emergency";
+
+export interface NoticeImage {
+  url: string;
+  path: string;
+}
+
 export interface NoticePayload {
   title: string;
   content: string;
@@ -73,9 +80,20 @@ export interface AdminShuttleStationPayload {
   is_active: boolean;
 }
 
+export interface AdminShuttleSkipProneStop {
+  route_id: number;
+  station_id: number;
+  /** KST HH:MM */
+  start: string;
+  end: string;
+}
+
 export interface AdminAppSettings {
   taxi_enabled: boolean;
   taxi_updated_at: string | null;
+  shuttle_delay_report_enabled: boolean;
+  shuttle_delay_min_reporters: number;
+  shuttle_skip_prone_stops: AdminShuttleSkipProneStop[];
 }
 
 export type TaxiLocationCategory = "campus" | "station" | "terminal" | "other";

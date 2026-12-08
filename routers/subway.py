@@ -372,7 +372,7 @@ async def update_schedule_cache_daily():
 subway_cache_task: Optional[asyncio.Task] = None
 schedule_cache_task: Optional[asyncio.Task] = None
 
-@router.on_event("startup")
+# main.py lifespan에서 호출한다.
 async def startup_event():
     global subway_cache_task, schedule_cache_task, http_client
     if http_client is None or http_client.is_closed:
@@ -386,7 +386,7 @@ async def startup_event():
         schedule_cache_task = asyncio.create_task(update_schedule_cache_daily())
 
 
-@router.on_event("shutdown")
+# main.py lifespan에서 호출한다.
 async def shutdown_event():
     global http_client
     if http_client is not None and not http_client.is_closed:

@@ -76,7 +76,7 @@ def raise_city_bus_error(exc: Exception) -> NoReturn:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ROUTE_NOT_FOUND_MESSAGE)
     if isinstance(exc, (CityBusStorageError, CityBusBisError)):
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
-    raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc))
 
 
 @router.get("/routes", response_model=list[AdminCityBusRouteResponse])
@@ -171,7 +171,7 @@ def get_city_bus_bis_timetable(
         raise_city_bus_error(exc)
     source = city_bus_bis.resolve_bis_source(route.route_key, BIS_ROUTE_IDS)
     if source is None:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=BIS_ROUTE_MISSING_MESSAGE)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=BIS_ROUTE_MISSING_MESSAGE)
     try:
         timetable = city_bus_bis.fetch_bis_timetable(source)
     except CityBusBisError as exc:
@@ -200,7 +200,7 @@ def compare_city_bus_route_stops(
     current = route.stops_json
     resolved = city_bus_bis.resolve_stops_route_id(current, route.route_key, BIS_ROUTE_IDS)
     if resolved is None:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=STOPS_ROUTE_MISSING_MESSAGE)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=STOPS_ROUTE_MISSING_MESSAGE)
     route_id, city_code = resolved
     try:
         fetched = city_bus_bis.fetch_route_stops(route_id, city_code)

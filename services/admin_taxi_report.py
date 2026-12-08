@@ -98,7 +98,7 @@ def _serialize_summaries(db: Session, reports: list[TaxiReport]) -> list[AdminTa
 
 
 def _target_ids_for_key(db: Session, target_key: str) -> list[UUID]:
-    target_ids = [row[0] for row in db.query(distinct(TaxiReport.target_id)).all()]
+    target_ids = [row[0] for row in db.query(TaxiReport.target_id).distinct().all()]
     return [target_id for target_id in target_ids if anonymous_user_key(target_id) == target_key]
 
 
@@ -262,7 +262,7 @@ def list_admin_taxi_sanctions(
     if target_key:
         user_ids = [
             row[0]
-            for row in db.query(distinct(TaxiSanction.user_id)).all()
+            for row in db.query(TaxiSanction.user_id).distinct().all()
             if anonymous_user_key(row[0]) == target_key
         ]
         if not user_ids:

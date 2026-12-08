@@ -9,6 +9,8 @@ from typing import Any, Iterable
 from uuid import UUID
 
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -38,6 +40,8 @@ def get_async_redis() -> Redis:
         password=os.getenv("REDIS_PASSWORD"),
         db=int(os.getenv("REDIS_DB", "0")),
         decode_responses=True,
+        # redis-py 8 기본값(지수 백오프 10회)이면 Redis 장애 때 발행 한 번이 ~30초 걸린다.
+        retry=Retry(NoBackoff(), retries=0),
     )
 
 

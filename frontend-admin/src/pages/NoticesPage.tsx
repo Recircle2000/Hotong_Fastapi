@@ -397,6 +397,7 @@ export function NoticesPage() {
             <div>
               <div className="mb-2 text-sm font-medium text-slate-700">내용</div>
               <ToastEditor
+                imageKind="notice"
                 value={formState.content}
                 onChange={(content) =>
                   setFormState((current) => ({

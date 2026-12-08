@@ -1,7 +1,17 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from fastapi.security import OAuth2PasswordBearer
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -13,6 +23,7 @@ from schemas.admin_v2 import (
     AdminEmergencyNoticeResponse,
     AdminLoginRequest,
     AdminLogoutResponse,
+    AdminNoticeImageResponse,
     AdminNoticePayload,
     AdminNoticeResponse,
     AdminSessionResponse,
@@ -72,6 +83,14 @@ from services.admin_notice import (
     serialize_notice,
     update_admin_notice,
 )
+from services.notice_image import (
+    MAX_UPLOAD_REQUEST_BYTES,
+    TOO_LARGE_MESSAGE,
+    NoticeImageError,
+    cleanup_unused_notice_images,
+    handle_notice_image_upload,
+)
+from services.supabase_storage import StorageError
 from services.admin_shuttle_station import (
     SHUTTLE_STATION_NOT_FOUND_MESSAGE,
     create_admin_shuttle_station,
@@ -82,7 +101,18 @@ from services.admin_shuttle_station import (
 )
 from services.shuttle_timetable import build_admin_shuttle_timetable
 from utils.redis_client import delete_pattern
-from services.app_settings import get_taxi_setting_updated_at, is_taxi_enabled, set_taxi_enabled
+from services.app_settings import (
+    get_shuttle_delay_min_reporters,
+    get_shuttle_skip_prone_stops,
+    get_taxi_setting_updated_at,
+    is_shuttle_delay_enabled,
+    is_taxi_enabled,
+    set_shuttle_delay_enabled,
+    set_shuttle_delay_min_reporters,
+    set_shuttle_skip_prone_stops,
+    set_taxi_enabled,
+)
+from services.shuttle_delay import invalidate_shuttle_delay_cache
 from services.taxi import TaxiServiceError, cancel_party
 from utils.taxi_realtime import publish_message, publish_party_updated
 
@@ -158,6 +188,7 @@ async def get_admin_v2_notices(
 @router.post("/notices", response_model=AdminNoticeResponse, status_code=status.HTTP_201_CREATED)
 async def create_admin_v2_notice(
     payload: AdminNoticePayload,
+    background_tasks: BackgroundTasks,
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
@@ -169,6 +200,7 @@ async def create_admin_v2_notice(
         notice_type=payload.notice_type,
         is_pinned=payload.is_pinned,
     )
+    background_tasks.add_task(cleanup_unused_notice_images)
     return serialize_notice(notice)
 
 
@@ -176,6 +208,7 @@ async def create_admin_v2_notice(
 async def update_admin_v2_notice(
     notice_id: int,
     payload: AdminNoticePayload,
+    background_tasks: BackgroundTasks,
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
@@ -190,19 +223,57 @@ async def update_admin_v2_notice(
     )
     if not notice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="공지사항을 찾을 수 없습니다.")
+    background_tasks.add_task(cleanup_unused_notice_images)
     return serialize_notice(notice)
 
 
 @router.delete("/notices/{notice_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_admin_v2_notice(
     notice_id: int,
+    background_tasks: BackgroundTasks,
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
     del current_admin
     if not delete_admin_notice(db, notice_id=notice_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="공지사항을 찾을 수 없습니다.")
+    background_tasks.add_task(cleanup_unused_notice_images)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/notice-images",
+    response_model=AdminNoticeImageResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_admin_v2_notice_image(
+    request: Request,
+    current_admin: User = Depends(get_admin_api_user),
+):
+    """편집기에서 고른 이미지를 notice-images 버킷에 올리고 공개 URL을 돌려준다.
+
+    요청 본문: multipart/form-data, `kind`(notice|emergency)와 `file`.
+    File()/Form() 파라미터로 받으면 FastAPI가 인증보다 먼저 본문을 읽어 임시 파일에 쓰므로,
+    인증을 통과한 뒤에 직접 읽는다.
+    """
+    del current_admin
+    content_length = request.headers.get("content-length", "")
+    if content_length.isdigit() and int(content_length) > MAX_UPLOAD_REQUEST_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=TOO_LARGE_MESSAGE)
+
+    form = await request.form(max_files=1, max_fields=1, max_part_size=1024)
+    try:
+        uploaded = await run_in_threadpool(handle_notice_image_upload, form.get("kind"), form.get("file"))
+    except NoticeImageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="이미지를 저장소에 올리지 못했습니다.",
+        ) from exc
+    finally:
+        await form.close()
+    return AdminNoticeImageResponse(**uploaded)
 
 
 @router.get("/emergency-notices", response_model=list[AdminEmergencyNoticeResponse])
@@ -224,6 +295,7 @@ async def get_admin_v2_emergency_notices(
 )
 async def create_admin_v2_emergency_notice(
     payload: AdminEmergencyNoticePayload,
+    background_tasks: BackgroundTasks,
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
@@ -236,6 +308,7 @@ async def create_admin_v2_emergency_notice(
         created_at=payload.created_at,
         end_at=payload.end_at,
     )
+    background_tasks.add_task(cleanup_unused_notice_images)
     return serialize_emergency_notice(notice)
 
 
@@ -243,6 +316,7 @@ async def create_admin_v2_emergency_notice(
 async def update_admin_v2_emergency_notice(
     notice_id: int,
     payload: AdminEmergencyNoticePayload,
+    background_tasks: BackgroundTasks,
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
@@ -256,12 +330,14 @@ async def update_admin_v2_emergency_notice(
         created_at=payload.created_at,
         end_at=payload.end_at,
     )
+    background_tasks.add_task(cleanup_unused_notice_images)
     return serialize_emergency_notice(notice)
 
 
 @router.delete("/emergency-notices/{notice_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_admin_v2_emergency_notice(
     notice_id: int,
+    background_tasks: BackgroundTasks,
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
@@ -271,6 +347,7 @@ async def delete_admin_v2_emergency_notice(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="긴급공지 정보를 찾을 수 없습니다.",
         )
+    background_tasks.add_task(cleanup_unused_notice_images)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -369,6 +446,9 @@ def serialize_app_settings(db: Session) -> AdminAppSettingsResponse:
     return AdminAppSettingsResponse(
         taxi_enabled=is_taxi_enabled(db),
         taxi_updated_at=get_taxi_setting_updated_at(db),
+        shuttle_delay_report_enabled=is_shuttle_delay_enabled(db),
+        shuttle_delay_min_reporters=get_shuttle_delay_min_reporters(db),
+        shuttle_skip_prone_stops=get_shuttle_skip_prone_stops(db),
     )
 
 
@@ -387,7 +467,20 @@ def update_admin_app_settings(
     current_admin: User = Depends(get_admin_api_user),
     db: Session = Depends(get_db),
 ):
-    set_taxi_enabled(db, payload.taxi_enabled, admin_id=current_admin.id)
+    if payload.taxi_enabled is not None:
+        set_taxi_enabled(db, payload.taxi_enabled, admin_id=current_admin.id)
+    if payload.shuttle_delay_report_enabled is not None:
+        set_shuttle_delay_enabled(db, payload.shuttle_delay_report_enabled, admin_id=current_admin.id)
+    if payload.shuttle_delay_min_reporters is not None:
+        set_shuttle_delay_min_reporters(db, payload.shuttle_delay_min_reporters, admin_id=current_admin.id)
+    if payload.shuttle_skip_prone_stops is not None:
+        set_shuttle_skip_prone_stops(
+            db,
+            [stop.model_dump() for stop in payload.shuttle_skip_prone_stops],
+            admin_id=current_admin.id,
+        )
+    # 셔틀 지연 계산 결과는 설정에 따라 달라지므로 캐시를 비운다.
+    invalidate_shuttle_delay_cache()
     return serialize_app_settings(db)
 
 

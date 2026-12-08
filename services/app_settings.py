@@ -68,6 +68,45 @@ def set_taxi_enabled(db: Session, enabled: bool, *, admin_id: int | None) -> App
     return _set_setting(db, TAXI_ENABLED_KEY, bool(enabled), admin_id=admin_id)
 
 
+SHUTTLE_DELAY_ENABLED_KEY = "shuttle_delay_report_enabled"
+SHUTTLE_DELAY_MIN_REPORTERS_KEY = "shuttle_delay_min_reporters"
+SHUTTLE_SKIP_PRONE_STOPS_KEY = "shuttle_skip_prone_stops"
+DEFAULT_SHUTTLE_DELAY_MIN_REPORTERS = 2
+
+
+def is_shuttle_delay_enabled(db: Session) -> bool:
+    """셔틀 지연 제보 운영 여부. 앱 1.3.0 호환을 위해 기본은 꺼짐."""
+    return bool(_get_setting(db, SHUTTLE_DELAY_ENABLED_KEY, False))
+
+
+def set_shuttle_delay_enabled(db: Session, enabled: bool, *, admin_id: int | None) -> AppSetting:
+    return _set_setting(db, SHUTTLE_DELAY_ENABLED_KEY, bool(enabled), admin_id=admin_id)
+
+
+def get_shuttle_delay_min_reporters(db: Session) -> int:
+    value = _get_setting(db, SHUTTLE_DELAY_MIN_REPORTERS_KEY, DEFAULT_SHUTTLE_DELAY_MIN_REPORTERS)
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return DEFAULT_SHUTTLE_DELAY_MIN_REPORTERS
+
+
+def set_shuttle_delay_min_reporters(db: Session, value: int, *, admin_id: int | None) -> AppSetting:
+    return _set_setting(db, SHUTTLE_DELAY_MIN_REPORTERS_KEY, max(1, int(value)), admin_id=admin_id)
+
+
+def get_shuttle_skip_prone_stops(db: Session) -> list[dict[str, Any]]:
+    """만차로 직행해 건너뛰는 일이 잦은 정류장 목록 [{route_id, station_id, start, end}]."""
+    value = _get_setting(db, SHUTTLE_SKIP_PRONE_STOPS_KEY, [])
+    return value if isinstance(value, list) else []
+
+
+def set_shuttle_skip_prone_stops(
+    db: Session, stops: list[dict[str, Any]], *, admin_id: int | None
+) -> AppSetting:
+    return _set_setting(db, SHUTTLE_SKIP_PRONE_STOPS_KEY, list(stops), admin_id=admin_id)
+
+
 def get_taxi_setting_updated_at(db: Session) -> datetime | None:
     row = db.get(AppSetting, TAXI_ENABLED_KEY)
     return None if row is None else row.updated_at
