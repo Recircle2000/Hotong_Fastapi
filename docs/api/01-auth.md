@@ -7,7 +7,7 @@
 | 구분 | 대상 | 신원 저장소 | 자격 증명 | 검증 코드 |
 |---|---|---|---|---|
 | **앱 사용자 인증** | 플러터 앱(택시팟) | Supabase Auth `auth.users` | Supabase access token (ES256 JWT) | `utils/supabase_security.py` `get_current_app_user` |
-| **관리자 인증** | 관리자 웹(admin-v2 SPA, 레거시 HTML) | 자체 테이블 `users` (`is_admin=true`) | 세션 쿠키 또는 자체 발급 JWT(HS256, 2시간) | `utils/security.py` `get_current_admin`, `services/admin_auth.py` |
+| **관리자 인증** | 관리자 웹(admin-v2 SPA) | 자체 테이블 `users` (`is_admin=true`) | 세션 쿠키 또는 자체 발급 JWT(HS256, 2시간) | `utils/security.py` `get_current_admin`, `services/admin_auth.py` |
 
 셔틀·시내버스·지하철·공지 조회 API는 인증이 없다. 앱에서 로그인이 필요한 기능은 택시팟뿐이다.
 
@@ -20,9 +20,9 @@
 | POST | [`/api/app-auth/review-otp`](#post-apiapp-authreview-otp) | 없음(고정 코드) | 플러터 앱(심사용 계정) |
 | GET | [`/api/app-config`](#get-apiapp-config) | 없음 | 플러터 앱 |
 | POST | [`/register`](#post-register) | 없음 | 호출처 없음 |
-| POST | [`/login`](#post-login) | 없음 | 레거시 관리자 화면, API 클라이언트 |
+| POST | [`/login`](#post-login) | 없음 | API 클라이언트(Swagger 등) |
 | GET | [`/auth/session-status`](#get-authsession-status) | 관리자 세션 쿠키 | 호출처 없음 |
-| POST | [`/auth/token/refresh`](#post-authtokenrefresh) | 관리자 세션 쿠키 | admin-v2 SPA, 레거시 셔틀 관리자 화면 |
+| POST | [`/auth/token/refresh`](#post-authtokenrefresh) | 관리자 세션 쿠키 | admin-v2 SPA |
 
 ---
 
