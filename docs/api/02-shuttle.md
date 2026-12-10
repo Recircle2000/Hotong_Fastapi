@@ -659,7 +659,7 @@ sequenceDiagram
 | `origin_stop_order` | int | |
 | `destination_stop_order` | int | |
 | `duration_minutes` | int | 소요 시간(분). 자정을 넘기면 24시간을 더해 계산 |
-| `intermediate_stop_count` | int | 사이에 서는 정류장 수 |
+| `intermediate_stop_count` | int | 사이에 실제로 서는 정류장 수. 그 회차가 서지 않는 정류장(시간표 빈 칸)은 세지 않는다 |
 
 ```json
 {
