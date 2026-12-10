@@ -585,6 +585,7 @@ CSV 일괄 등록도 같은 방식이다. 시간표 관리 화면의 [CSV 내보
 | 400 | `TARGET_NAME_REQUIRED` | 새 유형인데 이름이 없음 |
 | 404 | `TIMETABLE_EMPTY` | 원본에 회차가 없음 |
 | 409 | `TARGET_NOT_EMPTY` | 대상 유형에 이미 회차가 있음 |
+| 409 | `DUPLICATE_SCHEDULE_TYPE` | 같은 코드·이름의 유형이 동시에 만들어져 DB 유니크 제약에 걸림 |
 | 409 | `DUPLICATE_TYPE_NAME` | 같은 이름의 유형이 이미 있음 |
 | 422 | | 코드 형식 오류 |
 

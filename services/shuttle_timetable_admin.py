@@ -9,6 +9,7 @@ from typing import Sequence
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import distinct, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from models.schedule_types import ScheduleException, ScheduleType
@@ -517,6 +518,12 @@ def copy_schedule_type_timetable(
                     )
                 )
         db.commit()
+    except IntegrityError as error:
+        # 같은 코드·이름으로 두 요청이 동시에 들어와 사전 검사를 둘 다 통과한 경우.
+        db.rollback()
+        raise TimetableAdminError(
+            409, "DUPLICATE_SCHEDULE_TYPE", "같은 코드나 이름의 유형이 방금 만들어졌습니다. 새로고침 후 다시 시도하세요."
+        ) from error
     except Exception:
         db.rollback()
         raise

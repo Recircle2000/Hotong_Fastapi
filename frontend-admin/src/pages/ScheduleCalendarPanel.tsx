@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { AdminPanel } from "../components/AdminPanel";
@@ -34,18 +34,23 @@ export function ScheduleCalendarPanel({ refreshKey }: { refreshKey: unknown }) {
   const [start, setStart] = useState(kstToday);
   const [days, setDays] = useState<ScheduleCalendarDay[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  // 화살표를 빠르게 누르거나 목록이 연달아 바뀌면 요청이 겹친다. 마지막 요청의 응답만 화면에 쓴다.
+  const requestSeq = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++requestSeq.current;
     setIsLoading(true);
     try {
-      setDays(await getScheduleCalendar(start, DAYS));
+      const result = await getScheduleCalendar(start, DAYS);
+      if (seq === requestSeq.current) setDays(result);
     } catch (reason) {
+      if (seq !== requestSeq.current) return;
       showToast(
         reason instanceof ApiError ? reason.message : "운행 달력을 불러오지 못했습니다.",
         "error",
       );
     } finally {
-      setIsLoading(false);
+      if (seq === requestSeq.current) setIsLoading(false);
     }
   }, [showToast, start]);
 

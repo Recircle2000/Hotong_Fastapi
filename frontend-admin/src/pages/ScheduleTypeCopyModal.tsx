@@ -26,8 +26,12 @@ export function ScheduleTypeCopyModal({
   onError: (error: unknown, fallbackMessage: string) => Promise<void> | void;
 }) {
   const { showToast } = useToast();
+  // 회차의 schedule_type 칸이 20자라 그보다 긴 코드의 유형에는 회차를 넣을 수 없다.
   const emptyTargets = summaries.filter(
-    (item) => item.schedule_type !== source.schedule_type && item.schedule_count === 0,
+    (item) =>
+      item.schedule_type !== source.schedule_type &&
+      item.schedule_count === 0 &&
+      item.schedule_type.length <= 20,
   );
   const [mode, setMode] = useState<"new" | "existing">("new");
   const [code, setCode] = useState("");
