@@ -47,7 +47,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 RESOLVED_SCHEDULE_TYPE_CACHE_KEY_PREFIX = "resolved_schedule_type"
 STATION_ROUTE_MEMBERSHIPS_CACHE_KEY = "station_route_memberships:active"
-JOURNEY_CACHE_KEY_PREFIX = "shuttle_journeys:v7"
+JOURNEY_CACHE_KEY_PREFIX = "shuttle_journeys:v8"
 JOURNEY_DESTINATIONS_CACHE_KEY_PREFIX = "shuttle_journey_destinations:v6"
 STATION_DIRECTION_SUFFIX_PATTERN = re.compile(
     r"\s*[\[(]\s*(?:천캠|아캠|천안|아산)방향\s*[\])]\s*$"
@@ -208,6 +208,23 @@ def _get_active_station(db: Session, station_id: int) -> ShuttleStation:
             detail=f"Active station with id {station_id} not found",
         )
     return station
+
+
+def _fill_intermediate_stop_counts(db: Session, journeys_by_schedule: dict) -> None:
+    """출발과 도착 사이에 실제로 서는 정류장 수를 센다.
+
+    stop_order는 시간표 표의 열 번호로 매겨져 그 회차가 서지 않는 열(빈 칸)만큼 번호가 건너뛴다.
+    그래서 번호 차이로 세면 서지 않는 정류장까지 경유로 잡힌다.
+    """
+    if not journeys_by_schedule:
+        return
+    stop_orders = db.query(ScheduleStop.schedule_id, ScheduleStop.stop_order).filter(
+        ScheduleStop.schedule_id.in_(list(journeys_by_schedule))
+    ).all()
+    for schedule_id, stop_order in stop_orders:
+        journey = journeys_by_schedule[schedule_id]
+        if journey["origin_stop_order"] < stop_order < journey["destination_stop_order"]:
+            journey["intermediate_stop_count"] += 1
 
 
 def _duration_minutes(origin_time: time, destination_time: time) -> int:
@@ -438,10 +455,8 @@ def get_journeys(
                 row.origin_arrival_time,
                 row.destination_arrival_time,
             ),
-            "intermediate_stop_count": max(
-                0,
-                row.destination_stop_order - row.origin_stop_order - 1,
-            ),
+            # 실제 정차 수로 아래에서 다시 센다. stop_order는 CSV 열 번호라 빈 칸이 있으면 건너뛴다.
+            "intermediate_stop_count": 0,
         }
         existing = journeys_by_schedule.get(row.schedule_id)
         if (
@@ -450,6 +465,7 @@ def get_journeys(
             < existing["destination_stop_order"]
         ):
             journeys_by_schedule[row.schedule_id] = journey
+    _fill_intermediate_stop_counts(db, journeys_by_schedule)
     journeys = sorted(
         journeys_by_schedule.values(),
         key=lambda journey: (
@@ -1160,16 +1176,6 @@ def invalidate_cache(pattern: str = "*", current_admin = Depends(get_current_adm
     """
     deleted_count = delete_pattern(pattern)
     return {"message": f"{deleted_count}개의 캐시가 무효화되었습니다."}
-
-# 셔틀 시간표 관리 페이지 (이전 경로 - 이제 dashboard에서 처리)
-# @router.get("/admin/schedules", response_class=HTMLResponse)
-# async def get_shuttle_admin_schedules(request: Request):
-#     return templates.TemplateResponse("shuttle_admin.html", {"request": request})
-
-# 관리자 페이지 (메인) - /shuttle/admin 경로 (URL: /admin/shuttle로 연결됨)
-# @router.get("/admin", response_class=HTMLResponse)
-# async def get_shuttle_admin_main(request: Request):
-#     return templates.TemplateResponse("shuttle_admin.html", {"request": request})
 
 @router.get("/schedule-exceptions", response_model=List[ScheduleExceptionResponse])
 def get_schedule_exceptions(db: Session = Depends(get_db)):

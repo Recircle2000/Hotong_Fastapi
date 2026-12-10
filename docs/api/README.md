@@ -19,8 +19,6 @@
 | [06. 택시팟](06-taxi.md) | 팟 생성·참여·채팅, 신고·차단·제재, 푸시 알림 | HTTP 22 + WS 1 |
 | [07. 관리자 API](07-admin-v2.md) | admin-v2 SPA용: 공지(이미지 업로드 포함)·셔틀 정류장·택시 운영·신고 처리 | 31 |
 
-**범위 제외**: 레거시 HTML 관리자 화면(`routers/dashboard.py`, `/admin/*` 14개)과 서버 모니터링(`routers/admin_monitor.py`, `/admin/monitor/*` 6개)은 이 명세서에서 다루지 않는다.
-
 각 문서는 **엔드포인트 목록 → 동작 원리(다이어그램) → 엔드포인트별 상세** 순서다. 다이어그램은 Mermaid로 작성돼 GitHub와 PyCharm(Mermaid 플러그인)에서 바로 렌더링된다.
 
 ---

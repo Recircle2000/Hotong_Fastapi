@@ -181,6 +181,10 @@ export function toCsvRows(
   ];
 }
 
+function escapeCsvCell(cell: string) {
+  return /[",\r\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell;
+}
+
 export function csvRowsToText(rows: string[][]) {
-  return rows.map((row) => row.join(",")).join("\n") + "\n";
+  return rows.map((row) => row.map(escapeCsvCell).join(",")).join("\n") + "\n";
 }

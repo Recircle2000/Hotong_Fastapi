@@ -817,6 +817,32 @@ class ShuttleStationRouteMembershipTests(unittest.TestCase):
         self.assertEqual(body["journeys"][0]["duration_minutes"], 30)
         self.assertEqual(body["journeys"][0]["intermediate_stop_count"], 1)
 
+    def test_journeys_counts_only_stops_actually_served_between(self):
+        """빈 칸 때문에 stop_order가 건너뛰어도(1 → 3) 실제로 서는 정류장만 경유로 센다."""
+        self._seed_journey_data()
+        with self.SessionLocal() as db:
+            # 회차 2102: 101(1) → 103(3). 중간 열(102)은 비어 있다.
+            db.query(ScheduleStop).filter(
+                ScheduleStop.schedule_id == 2102, ScheduleStop.station_id == 103
+            ).update({ScheduleStop.stop_order: 3})
+            db.commit()
+
+        response = self.client.get(
+            "/shuttle/journeys",
+            params={
+                "origin_station_id": 101,
+                "destination_station_id": 103,
+                "date": "2026-08-24",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        counts = {
+            item["schedule_id"]: item["intermediate_stop_count"]
+            for item in response.json()["journeys"]
+        }
+        self.assertEqual(counts, {2101: 1, 2102: 0})
+
     def test_journeys_rejects_intermediate_stop_to_intermediate_stop(self):
         self._seed_journey_data()
 
