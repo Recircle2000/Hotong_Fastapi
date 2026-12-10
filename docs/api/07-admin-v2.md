@@ -495,6 +495,44 @@ sequenceDiagram
 
 ---
 
+# 공휴일
+
+셔틀 일정 판단(`resolve_schedule_type`)이 쓰는 공휴일. 서버가 하루에 한 번 한국천문연구원 특일정보를 받아 `source = 'kasi'` 행을 맞추고, 관리자는 학교 재량 휴일을 더하거나(`manual`) 특정 공휴일을 끌 수 있다. 판단 규칙은 [02-shuttle.md](02-shuttle.md#핵심-원리-1--날짜로-운행-유형-결정) 참고. 공휴일을 바꾸면 공휴일 캐시와 날짜별 일정 캐시(`resolved_schedule_type:*`, `schedules-by-date:*`, `station_schedules:*`, 여정 캐시)를 지운다.
+
+공통 항목 `AdminHolidayItem`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `id` | int | |
+| `date` | date | |
+| `name` | string | |
+| `source` | `"kasi"` \| `"manual"` | API에서 받음 / 관리자가 추가 |
+| `is_active` | boolean | `false` 면 평일로 처리 |
+| `schedule_type` | string \| null | 그날 실제로 적용되는 일정 유형(예외 일정 반영). 유형이 꺼져 있으면 `null` |
+| `schedule_type_name` | string \| null | |
+
+## GET /api/admin-v2/holidays?year={연도}
+
+그해 공휴일을 날짜순으로 준다. 꺼진 행도 포함한다.
+
+## POST /api/admin-v2/holidays
+
+`{ "date": "2027-03-02", "name": "개교기념일" }` → `201 AdminHolidayItem` (`source = "manual"`). 이미 있는 날짜면 `409 HOLIDAY_EXISTS`.
+
+## PATCH /api/admin-v2/holidays/{holiday_id}
+
+`{ "is_active"?: boolean, "name"?: string }` → `AdminHolidayItem`. `kasi` 행의 이름은 동기화가 덮어쓰므로 `409 HOLIDAY_NAME_SYNCED`.
+
+## DELETE /api/admin-v2/holidays/{holiday_id}
+
+`manual` 행만 지운다 → `204`. `kasi` 행은 동기화 때 다시 생기므로 `409 HOLIDAY_SYNCED`(대신 끈다).
+
+## POST /api/admin-v2/holidays/sync?year={연도}
+
+그해를 지금 바로 받아 온다 → `{ "year", "added", "updated", "removed" }`. API 호출이 실패하면 아무것도 바꾸지 않고 `502 HOLIDAY_SYNC_FAILED`. 응답이 비어 있으면(발표 전) 기존 행을 지우지 않는다.
+
+---
+
 # 앱 설정
 
 ## GET /api/admin-v2/app-settings

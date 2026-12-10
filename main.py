@@ -1,6 +1,7 @@
 # main.py 수정
 from fastapi import FastAPI
-from routers import app_auth, app_config, auth, bus, notice, shuttle, dashboard, admin_monitor, subway, emergency_notice, admin_v2, taxi, admin_v2_city_bus, admin_v2_shuttle_delay
+from routers import app_auth, app_config, auth, bus, notice, shuttle, dashboard, admin_monitor, subway, emergency_notice, admin_v2, taxi, admin_v2_city_bus, admin_v2_shuttle_delay, admin_v2_holiday
+from services.holiday import holiday_sync_enabled, holiday_sync_loop
 from fastapi.middleware.cors import CORSMiddleware
 import asyncio
 from contextlib import asynccontextmanager
@@ -45,7 +46,11 @@ async def lifespan(app: FastAPI):
     await bus.startup_event()
     await subway.startup_event()
     await check_connections()
+    # 공휴일 동기화는 기동을 막지 않도록 백그라운드에서 돈다. 실패해도 DB의 기존 공휴일로 판단한다.
+    holiday_sync_task = asyncio.create_task(holiday_sync_loop()) if holiday_sync_enabled() else None
     yield
+    if holiday_sync_task:
+        holiday_sync_task.cancel()
     await bus.shutdown_event()
     await subway.shutdown_event()
 
@@ -84,6 +89,7 @@ app.include_router(dashboard.router)
 app.include_router(admin_v2.router)
 app.include_router(admin_v2_city_bus.router)
 app.include_router(admin_v2_shuttle_delay.router)
+app.include_router(admin_v2_holiday.router)
 app.include_router(admin_monitor.router, tags=["Admin Monitor"])
 app.include_router(subway.router, tags=["Subway"])
 
