@@ -60,6 +60,9 @@ SPA의 `apiRequest` 는 `detail` 이 문자열이면 그대로, 객체면 `messa
 | | PUT | [`/shuttle-stations/{station_id}`](#put-apiadmin-v2shuttle-stationsstation_id) |
 | | DELETE | [`/shuttle-stations/{station_id}`](#delete-apiadmin-v2shuttle-stationsstation_id) |
 | | GET | [`/shuttle-timetable`](#get-apiadmin-v2shuttle-timetable) |
+| | DELETE | [`/shuttle-timetable/{schedule_type}`](#delete-apiadmin-v2shuttle-timetableschedule_type) |
+| | GET | [`/shuttle-schedule-types/{schedule_type}/delete-preview`](#get-apiadmin-v2shuttle-schedule-typesschedule_typedelete-preview) |
+| | DELETE | [`/shuttle-schedule-types/{schedule_type}`](#delete-apiadmin-v2shuttle-schedule-typesschedule_type) |
 | 앱 설정 | GET | [`/app-settings`](#get-apiadmin-v2app-settings) |
 | | PUT | [`/app-settings`](#put-apiadmin-v2app-settings) |
 | 택시 거점 | GET | [`/taxi-locations`](#get-apiadmin-v2taxi-locations) |
@@ -416,6 +419,7 @@ sequenceDiagram
 | `schedule_type` | string | 유형 코드 |
 | `schedule_type_name` | string | 표시명. `schedule_types` 에 없는 코드면 코드 그대로 |
 | `is_active` | boolean | |
+| `is_base_type` | boolean | 요일·공휴일 기본 유형(`Weekday`, `Weekday_friday`, `Saturday`, `Holiday`). 유형 삭제가 막힌다 |
 | `routes` | array | 아래 |
 | `route_count` | int | |
 | `schedule_count` | int | 이 유형의 전체 회차 수 |
@@ -492,6 +496,53 @@ sequenceDiagram
 ```
 
 회차마다 별도 요청·별도 트랜잭션이므로, 중간에 실패하면 그 앞까지 등록된 회차는 남는다.
+
+CSV 일괄 등록도 같은 방식이다. 시간표 관리 화면의 [CSV 내보내기]로 받은 파일은 노선마다 `routeID` 행으로 시작하는 블록이 이어진 형식이라, 그대로 다시 올리면 노선별로 나눠 등록된다(`stationName`·`노선` 행은 사람이 읽는 용도라 무시한다).
+
+## DELETE /api/admin-v2/shuttle-timetable/{schedule_type}
+
+유형의 회차를 모두 지운다. `?route_id=` 를 주면 그 노선만 지운다. **유형과 일정 예외는 남는다.** 기본 유형에도 쓸 수 있다.
+
+- **소스**: `routers/admin_v2_shuttle_timetable.py` → `services/shuttle_timetable_admin.py` `clear_schedule_type_timetable`
+- 한 트랜잭션으로 회차·정류장 시각·운행 상태 확정 기록(`shuttle_run_overrides`)을 지우고, 지연 제보의 `hint_schedule_id` 는 비운다. 셔틀 캐시는 끝에 한 번 비운다.
+
+**응답 200**: `{ "schedule_type": "Vacation", "route_id": 1, "deleted_schedule_count": 12 }`
+
+| 상태 | `detail.code` | 경우 |
+|---|---|---|
+| 404 | `TIMETABLE_EMPTY` | 지울 회차가 없음 |
+
+## GET /api/admin-v2/shuttle-schedule-types/{schedule_type}/delete-preview
+
+유형을 통째로 지우기 전에 함께 사라질 것을 센다. 확인창에 보여 주는 용도다.
+
+**응답 200**
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `schedule_type`, `schedule_type_name` | string | |
+| `is_active` | boolean | |
+| `is_base_type` | boolean | `true` 면 아래 DELETE가 400으로 거부된다 |
+| `applied_today` | boolean | 오늘(KST) 앱에 이 유형이 적용 중인지 (`resolve_schedule_type` 결과) |
+| `route_count`, `schedule_count` | int | |
+| `run_override_count` | int | 지연 제보에서 확정한 결행·정상 기록 수 |
+| `exception_count` | int | 이 유형의 일정 예외 수. 아래 셋의 합 |
+| `past_exception_count` / `active_exception_count` / `upcoming_exception_count` | int | 오늘 기준 지난 / 적용 중 / 예정 |
+
+| 상태 | `detail.code` | 경우 |
+|---|---|---|
+| 404 | `SCHEDULE_TYPE_NOT_FOUND` | 유형 없음 |
+
+## DELETE /api/admin-v2/shuttle-schedule-types/{schedule_type}
+
+유형과 그 유형의 **회차·일정 예외를 한 트랜잭션으로** 지운다. 회차가 남아 있으면 막는 `DELETE /shuttle/admin/schedule-types/{schedule_type}` 와 달리 함께 지운다.
+
+**응답 200**: `{ "schedule_type": "Vacation", "deleted_schedule_count": 30, "deleted_exception_count": 2 }`
+
+| 상태 | `detail.code` | 경우 |
+|---|---|---|
+| 400 | `BASE_SCHEDULE_TYPE` | 요일·공휴일 기본 유형. `resolve_schedule_type` 이 이 코드를 고정으로 쓰므로 지우면 그 요일에 앱 시간표가 빈다. 시간표 비우기나 비활성화를 쓴다 |
+| 404 | `SCHEDULE_TYPE_NOT_FOUND` | 유형 없음 |
 
 ---
 

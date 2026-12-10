@@ -5,7 +5,7 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 import { EmergencyNoticePage } from "./pages/EmergencyNoticePage";
 import { LoginPage } from "./pages/LoginPage";
 import { NoticesPage } from "./pages/NoticesPage";
-import { ShuttlePage } from "./pages/ShuttlePage";
+import { ShuttleScheduleTypesPage } from "./pages/ShuttleScheduleTypesPage";
 import { ShuttleStationsPage } from "./pages/ShuttleStationsPage";
 import { TaxiLocationsPage } from "./pages/TaxiLocationsPage";
 import { TaxiPartiesPage } from "./pages/TaxiPartiesPage";
@@ -27,8 +27,10 @@ export function App() {
             <Route index element={<Navigate to="/notices" replace />} />
             <Route path="/emergency-notices" element={<EmergencyNoticePage />} />
             <Route path="/notices" element={<NoticesPage />} />
-            <Route path="/shuttle" element={<ShuttlePage />} />
-            <Route path="/shuttle/timetable" element={<ShuttleTimetablePage />} />
+            <Route path="/shuttle" element={<ShuttleTimetablePage />} />
+            <Route path="/shuttle/schedule-types" element={<ShuttleScheduleTypesPage />} />
+            {/* 예전 전체 시간표 주소. 즐겨찾기를 위해 남겨 둔다. */}
+            <Route path="/shuttle/timetable" element={<Navigate to="/shuttle" replace />} />
             <Route path="/shuttle-stations" element={<ShuttleStationsPage />} />
             <Route path="/shuttle-delays" element={<ShuttleDelayReportsPage />} />
             <Route path="/city-bus" element={<CityBusTimetablePage />} />

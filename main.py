@@ -1,6 +1,6 @@
 # main.py 수정
 from fastapi import FastAPI
-from routers import app_auth, app_config, auth, bus, notice, shuttle, subway, emergency_notice, admin_v2, taxi, admin_v2_city_bus, admin_v2_shuttle_delay, admin_v2_holiday
+from routers import app_auth, app_config, auth, bus, notice, shuttle, subway, emergency_notice, admin_v2, taxi, admin_v2_city_bus, admin_v2_shuttle_delay, admin_v2_holiday, admin_v2_shuttle_timetable
 from services.holiday import holiday_sync_enabled, holiday_sync_loop
 from fastapi.middleware.cors import CORSMiddleware
 import asyncio
@@ -78,6 +78,7 @@ app.include_router(admin_v2.router)
 app.include_router(admin_v2_city_bus.router)
 app.include_router(admin_v2_shuttle_delay.router)
 app.include_router(admin_v2_holiday.router)
+app.include_router(admin_v2_shuttle_timetable.router)
 app.include_router(subway.router, tags=["Subway"])
 
 app.add_middleware(

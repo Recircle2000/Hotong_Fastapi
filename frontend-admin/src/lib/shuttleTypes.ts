@@ -123,6 +123,8 @@ export interface ShuttleTimetableSection {
   schedule_type: string;
   schedule_type_name: string;
   is_active: boolean;
+  /** 요일·공휴일 기본 유형. 시간표 비우기만 되고 유형 삭제는 안 된다. */
+  is_base_type: boolean;
   routes: ShuttleTimetableRoute[];
   route_count: number;
   schedule_count: number;

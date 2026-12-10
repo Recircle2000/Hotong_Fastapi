@@ -167,3 +167,19 @@ export function schedulesFromCsvRows(rows: string[][]) {
     schedules,
   };
 }
+
+// 백업 CSV처럼 노선 블록이 여러 개 이어진 파일을 노선별로 나눠 읽는다.
+// 블록은 "routeID" 행에서 시작한다. 블록이 하나면 예전 형식 그대로 읽는다.
+export function scheduleBlocksFromCsvRows(rows: string[][]) {
+  const starts = rows
+    .map((row, index) => (row[0]?.trim() === "routeID" ? index : -1))
+    .filter((index) => index >= 0);
+
+  if (starts.length <= 1) {
+    return [schedulesFromCsvRows(rows)];
+  }
+
+  return starts.map((start, blockIndex) =>
+    schedulesFromCsvRows(rows.slice(start, starts[blockIndex + 1] ?? rows.length)),
+  );
+}
