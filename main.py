@@ -1,6 +1,6 @@
 # main.py 수정
 from fastapi import FastAPI
-from routers import app_auth, app_config, auth, bus, notice, shuttle, dashboard, admin_monitor, subway, emergency_notice, admin_v2, taxi, admin_v2_city_bus, admin_v2_shuttle_delay, admin_v2_holiday
+from routers import app_auth, app_config, auth, bus, notice, shuttle, subway, emergency_notice, admin_v2, taxi, admin_v2_city_bus, admin_v2_shuttle_delay, admin_v2_holiday
 from services.holiday import holiday_sync_enabled, holiday_sync_loop
 from fastapi.middleware.cors import CORSMiddleware
 import asyncio
@@ -11,17 +11,9 @@ from fastapi.staticfiles import StaticFiles
 import os
 from sqlalchemy import text
 from database import engine
-from utils.api_monitor import APIMonitorMiddleware
-import utils.api_monitor as api_monitor_module
 
 
 async def check_connections():
-    # API 모니터링 미들웨어 확인
-    if api_monitor_module.api_monitor:
-        print("API 모니터링 미들웨어 초기화 성공")
-    else:
-        print("API 모니터링 미들웨어 초기화 실패")
-
     # Redis 연결 확인
     if REDIS_ENABLED:
         try:
@@ -63,9 +55,6 @@ session_secret_key = os.getenv("SESSION_SECRET_KEY") or os.getenv("SECRET_KEY")
 if not session_secret_key:
     raise RuntimeError("SESSION_SECRET_KEY or SECRET_KEY environment variable must be set")
 
-# API 모니터링 미들웨어 추가
-app.add_middleware(APIMonitorMiddleware)
-
 app.add_middleware(SessionMiddleware, secret_key=session_secret_key)
 
 # 정적 파일 폴더가 없는 경우 생성
@@ -85,12 +74,10 @@ app.include_router(bus.router, tags=["Bus"])
 app.include_router(notice.router, tags=["Notices"])
 app.include_router(emergency_notice.router)
 app.include_router(shuttle.router, prefix="/shuttle", tags=["Shuttle"])
-app.include_router(dashboard.router)
 app.include_router(admin_v2.router)
 app.include_router(admin_v2_city_bus.router)
 app.include_router(admin_v2_shuttle_delay.router)
 app.include_router(admin_v2_holiday.router)
-app.include_router(admin_monitor.router, tags=["Admin Monitor"])
 app.include_router(subway.router, tags=["Subway"])
 
 app.add_middleware(

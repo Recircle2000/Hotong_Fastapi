@@ -1161,16 +1161,6 @@ def invalidate_cache(pattern: str = "*", current_admin = Depends(get_current_adm
     deleted_count = delete_pattern(pattern)
     return {"message": f"{deleted_count}개의 캐시가 무효화되었습니다."}
 
-# 셔틀 시간표 관리 페이지 (이전 경로 - 이제 dashboard에서 처리)
-# @router.get("/admin/schedules", response_class=HTMLResponse)
-# async def get_shuttle_admin_schedules(request: Request):
-#     return templates.TemplateResponse("shuttle_admin.html", {"request": request})
-
-# 관리자 페이지 (메인) - /shuttle/admin 경로 (URL: /admin/shuttle로 연결됨)
-# @router.get("/admin", response_class=HTMLResponse)
-# async def get_shuttle_admin_main(request: Request):
-#     return templates.TemplateResponse("shuttle_admin.html", {"request": request})
-
 @router.get("/schedule-exceptions", response_model=List[ScheduleExceptionResponse])
 def get_schedule_exceptions(db: Session = Depends(get_db)):
     """

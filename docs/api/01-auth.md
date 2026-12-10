@@ -21,7 +21,7 @@
 | GET | [`/api/app-config`](#get-apiapp-config) | 없음 | 플러터 앱 |
 | POST | [`/register`](#post-register) | 없음 | 호출처 없음 |
 | POST | [`/login`](#post-login) | 없음 | 레거시 관리자 화면, API 클라이언트 |
-| GET | [`/auth/session-status`](#get-authsession-status) | 관리자 세션 쿠키 | 레거시 셔틀 관리자 화면 |
+| GET | [`/auth/session-status`](#get-authsession-status) | 관리자 세션 쿠키 | 호출처 없음 |
 | POST | [`/auth/token/refresh`](#post-authtokenrefresh) | 관리자 세션 쿠키 | admin-v2 SPA, 레거시 셔틀 관리자 화면 |
 
 ---
@@ -293,7 +293,7 @@ flowchart TD
 
 | 방식 | 발급 | 사용처 |
 |---|---|---|
-| **세션 쿠키** | `POST /login`, `POST /api/admin-v2/auth/login`, 레거시 `POST /admin/login` 이 `request.session["user_id"]` 를 설정 | admin-v2 의 `/api/admin-v2/*` 전체 (SPA는 이 방식만 사용) |
+| **세션 쿠키** | `POST /login`, `POST /api/admin-v2/auth/login` 이 `request.session["user_id"]` 를 설정 | admin-v2 의 `/api/admin-v2/*` 전체 (SPA는 이 방식만 사용) |
 | **JWT (HS256, 2시간)** | `POST /login` (JSON·OAuth2 폼), `POST /auth/token/refresh` | `Depends(get_current_admin)` 이 붙은 엔드포인트: `/shuttle/admin/*`, `/notices` 쓰기, 캐시 무효화. `/api/admin-v2/*` 도 쿠키가 없으면 이 토큰을 받는다 |
 | **세션 → JWT 교환** | `POST /auth/token/refresh` | admin-v2 SPA가 셔틀 관리 API를 부르기 전에 호출 |
 
@@ -363,40 +363,38 @@ sequenceDiagram
 
 ## POST /login
 
-관리자 로그인. 요청 형식에 따라 응답이 달라진다.
+관리자 로그인. 폼과 JSON을 모두 받으며, 성공하면 JWT를 돌려준다.
 
 - **인증**: 없음
-- **소스**: [routers/auth.py:36](../../routers/auth.py)
+- **소스**: [routers/auth.py:42](../../routers/auth.py)
 
 **요청 형식별 처리**
 
 | Content-Type | 조건 | 아이디 필드 | 성공 응답 | 실패 응답 |
 |---|---|---|---|---|
-| `application/x-www-form-urlencoded` | `grant_type=password` (폼 또는 쿼리) | `username` | 200 JSON 토큰 | JSON 에러 |
-| `application/x-www-form-urlencoded` | 그 외 (브라우저 폼) | `email` 또는 `username` | 303 → `/admin` | 303 → `/admin/login?error=...` |
+| `application/x-www-form-urlencoded` | — (OAuth2 `grant_type` 은 보지 않음) | `username` 또는 `email` | 200 JSON 토큰 | JSON 에러 |
 | `application/json` | — | `username` 또는 `email` | 200 JSON 토큰 | JSON 에러 |
 | 그 외 | — | — | — | 415 |
 
 공통 필드: `password`.
 
-**응답 200** (API 방식)
+**응답 200**
 
 ```json
 { "access_token": "eyJhbGciOiJIUzI1NiIs...", "token_type": "bearer" }
 ```
 
-성공하면 방식과 무관하게 **세션 쿠키도 함께** 설정된다(`session["user_id"]`).
+성공하면 **세션 쿠키도 함께** 설정된다(`session["user_id"]`).
 
-**에러** (API 방식)
+**에러**
 
 | 상태 | detail | 발생 조건 |
 |---|---|---|
 | 400 | `이메일(아이디)와 비밀번호를 입력해주세요` | 아이디 또는 비밀번호 누락 |
 | 401 | `아이디 또는 비밀번호가 틀렸습니다` | 사용자 없음 또는 비밀번호 불일치 |
 | 403 | `관리자 권한이 필요합니다` | `is_admin` 이 false |
+| 429 | `로그인 시도가 너무 많습니다. 10분 뒤 다시 시도해주세요.` | 같은 IP에서 10분 안에 5번 실패 |
 | 415 | `지원하지 않는 요청 형식입니다` | 폼·JSON 이외의 Content-Type |
-
-브라우저 폼 방식의 실패는 상태 코드 303과 함께 `/admin/login?error=<메시지>` 로 보낸다.
 
 ---
 
@@ -405,8 +403,8 @@ sequenceDiagram
 현재 관리자 세션 쿠키가 유효한지 확인한다.
 
 - **인증**: 관리자 세션 쿠키
-- **소스**: [routers/auth.py:130](../../routers/auth.py)
-- **호출처**: `templates/shuttle_admin.html`
+- **소스**: [routers/auth.py:117](../../routers/auth.py)
+- **호출처**: 없음 (레거시 셔틀 관리자 화면이 쓰던 API)
 
 **응답 200**
 
@@ -427,8 +425,8 @@ sequenceDiagram
 관리자 세션 쿠키를 2시간짜리 JWT로 교환한다. 이름과 달리 기존 토큰을 받지 않으며, **세션 쿠키만** 본다.
 
 - **인증**: 관리자 세션 쿠키
-- **소스**: [routers/auth.py:156](../../routers/auth.py)
-- **호출처**: `frontend-admin/src/lib/shuttleApi.ts:25`, `templates/shuttle_admin.html`
+- **소스**: [routers/auth.py:143](../../routers/auth.py)
+- **호출처**: `frontend-admin/src/lib/shuttleApi.ts:25`
 
 **요청**: 본문 없음.
 
