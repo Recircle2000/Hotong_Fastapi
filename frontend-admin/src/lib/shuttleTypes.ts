@@ -19,21 +19,6 @@ export interface ShuttleScheduleType {
   is_activate: boolean;
 }
 
-export interface ShuttleSchedule {
-  id: number;
-  route_id: number;
-  schedule_type: string;
-  start_time: string;
-  end_time: string;
-}
-
-export interface ShuttleScheduleStop {
-  station_id: number;
-  arrival_time: string;
-  stop_order: number;
-  station_name: string;
-}
-
 export interface ShuttleScheduleStopPayload {
   station_id: number;
   arrival_time: string;

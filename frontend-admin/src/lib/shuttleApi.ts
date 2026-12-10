@@ -3,11 +3,9 @@ import type {
   ShuttleCacheResponse,
   ShuttleMutationResponse,
   ShuttleRoute,
-  ShuttleSchedule,
   ShuttleScheduleException,
   ShuttleScheduleExceptionPayload,
   ShuttleSchedulePayload,
-  ShuttleScheduleStop,
   ShuttleScheduleType,
   ShuttleScheduleTypePayload,
   ShuttleScheduleTypeUpdatePayload,
@@ -128,33 +126,10 @@ export function getShuttleScheduleTypes() {
   return shuttleRequest<ShuttleScheduleType[]>("/schedule-types");
 }
 
-export function getShuttleSchedules(routeId: number, scheduleType: string) {
-  return shuttleRequest<ShuttleSchedule[]>(
-    `/schedules?route_id=${routeId}&schedule_type=${encodeURIComponent(scheduleType)}`,
-  );
-}
-
-export function getShuttleScheduleStops(scheduleId: number) {
-  return shuttleRequest<ShuttleScheduleStop[]>(`/schedules/${scheduleId}/stops`);
-}
-
 export function createShuttleSchedule(payload: ShuttleSchedulePayload) {
   return shuttleRequest<ShuttleMutationResponse>("/admin/schedules", {
     method: "POST",
     body: payload,
-  });
-}
-
-export function updateShuttleSchedule(scheduleId: number, payload: ShuttleSchedulePayload) {
-  return shuttleRequest<ShuttleMutationResponse>(`/admin/schedules/${scheduleId}`, {
-    method: "PUT",
-    body: payload,
-  });
-}
-
-export function deleteShuttleSchedule(scheduleId: number) {
-  return shuttleRequest<ShuttleMutationResponse>(`/admin/schedules/${scheduleId}`, {
-    method: "DELETE",
   });
 }
 
@@ -174,15 +149,6 @@ export function updateShuttleScheduleType(
     {
       method: "PUT",
       body: payload,
-    },
-  );
-}
-
-export function deleteShuttleScheduleType(scheduleType: string) {
-  return shuttleRequest<ShuttleMutationResponse>(
-    `/admin/schedule-types/${encodeURIComponent(scheduleType)}`,
-    {
-      method: "DELETE",
     },
   );
 }

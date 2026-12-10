@@ -49,3 +49,29 @@ export function deleteScheduleTypeCompletely(scheduleType: string) {
     { method: "DELETE" },
   );
 }
+
+export type TimetableSavePayload = {
+  station_ids: number[];
+  rows: Array<{ schedule_id: number | null; times: Array<string | null> }>;
+  base_schedule_ids: number[];
+};
+
+export type TimetableSaveResult = {
+  schedule_type: string;
+  route_id: number;
+  created_count: number;
+  updated_count: number;
+  deleted_count: number;
+  unchanged_count: number;
+};
+
+export function saveShuttleRouteTimetable(
+  scheduleType: string,
+  routeId: number,
+  payload: TimetableSavePayload,
+) {
+  return apiRequest<TimetableSaveResult>(
+    `/shuttle-timetable/${encodeURIComponent(scheduleType)}/routes/${routeId}`,
+    { method: "PUT", body: payload },
+  );
+}

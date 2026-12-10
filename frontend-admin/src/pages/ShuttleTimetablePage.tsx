@@ -20,6 +20,7 @@ import { useToast } from "../toast/ToastProvider";
 import { ScheduleTypeDeleteModal } from "./ScheduleTypeDeleteModal";
 import { ShuttleCsvImport } from "./ShuttleCsvImport";
 import { ShuttlePasteImport } from "./ShuttlePasteImport";
+import { TimetableRouteEditor } from "./TimetableRouteEditor";
 
 const PAGE_PATH = "/shuttle";
 
@@ -53,6 +54,8 @@ export function ShuttleTimetablePage() {
   const [clearTarget, setClearTarget] = useState<ClearTarget | null>(null);
   const [isClearing, setIsClearing] = useState(false);
   const [deleteTypeCode, setDeleteTypeCode] = useState<string | null>(null);
+  // 한 번에 노선 표 하나만 편집한다. "{유형}:{노선}"
+  const [editingKey, setEditingKey] = useState<string | null>(null);
 
   const totals = useMemo(
     () => ({
@@ -114,6 +117,13 @@ export function ShuttleTimetablePage() {
     }
   }
 
+  function startEditing(scheduleType: string, routeId: number) {
+    setEditingKey(`${scheduleType}:${routeId}`);
+    if (!references) {
+      void loadReferences();
+    }
+  }
+
   function toggleImport() {
     setIsImportOpen((open) => !open);
     if (!references) {
@@ -161,7 +171,7 @@ export function ShuttleTimetablePage() {
   return (
     <AdminShell
       title="셔틀 시간표 관리"
-      description="일정 유형별로 모든 노선의 시간표를 확인하고, 가져오기·내보내기·삭제를 합니다."
+      description="일정 유형별로 모든 노선의 시간표를 보고 표에서 바로 고칩니다. 가져오기·내보내기·삭제도 여기서 합니다."
       actions={
         <button
           type="button"
@@ -320,6 +330,15 @@ export function ShuttleTimetablePage() {
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
+                            onClick={() => startEditing(section.schedule_type, route.route_id)}
+                            disabled={editingKey !== null}
+                            title={editingKey !== null ? "편집 중인 표를 먼저 저장하거나 취소하세요." : undefined}
+                            className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            표 편집
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => downloadTimetableCsv(section, route.route_id)}
                             className={TOOL_BUTTON}
                           >
@@ -328,6 +347,7 @@ export function ShuttleTimetablePage() {
                           <button
                             type="button"
                             onClick={() => setClearTarget({ section, routeId: route.route_id })}
+                            disabled={editingKey === `${section.schedule_type}:${route.route_id}`}
                             className={DANGER_BUTTON}
                           >
                             노선 시간표 삭제
@@ -335,58 +355,76 @@ export function ShuttleTimetablePage() {
                         </div>
                       </div>
 
-                      <div
-                        className="max-w-full overflow-x-auto"
-                        role="region"
-                        aria-label={`${section.schedule_type_name} ${route.route_name} 시간표`}
-                        tabIndex={0}
-                      >
-                        <table className="min-w-max border-separate border-spacing-0 text-sm">
-                          <thead>
-                            <tr>
-                              <th
-                                scope="col"
-                                className="sticky left-0 top-0 z-30 min-w-16 border-b border-r border-slate-200 bg-blue-100 px-4 py-3 text-center font-semibold text-slate-800"
-                              >
-                                회차
-                              </th>
-                              {route.stations.map((station) => (
+                      {editingKey === `${section.schedule_type}:${route.route_id}` ? (
+                        <TimetableRouteEditor
+                          section={section}
+                          route={route}
+                          stations={references?.stations ?? null}
+                          onCancel={() => setEditingKey(null)}
+                          onSaved={async () => {
+                            setEditingKey(null);
+                            await loadTimetable();
+                          }}
+                          onStale={async () => {
+                            setEditingKey(null);
+                            await loadTimetable();
+                          }}
+                          onError={handleError}
+                        />
+                      ) : (
+                        <div
+                          className="max-w-full overflow-x-auto"
+                          role="region"
+                          aria-label={`${section.schedule_type_name} ${route.route_name} 시간표`}
+                          tabIndex={0}
+                        >
+                          <table className="min-w-max border-separate border-spacing-0 text-sm">
+                            <thead>
+                              <tr>
                                 <th
-                                  key={station.station_id}
                                   scope="col"
-                                  className="sticky top-0 z-20 min-w-32 max-w-48 border-b border-r border-slate-200 bg-blue-50 px-4 py-3 text-center font-semibold text-slate-800 last:border-r-0"
+                                  className="sticky left-0 top-0 z-30 min-w-16 border-b border-r border-slate-200 bg-blue-100 px-4 py-3 text-center font-semibold text-slate-800"
                                 >
-                                  <span className="whitespace-normal break-keep">
-                                    {station.station_name}
-                                  </span>
+                                  회차
                                 </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {route.rows.map((row) => (
-                              <tr key={row.schedule_id} className="group">
-                                <th
-                                  scope="row"
-                                  className="sticky left-0 z-10 border-b border-r border-slate-200 bg-slate-50 px-4 py-3 text-center font-semibold text-blue-700 group-last:border-b-0 group-hover:bg-blue-50"
-                                >
-                                  {row.number}
-                                </th>
-                                {row.times.map((time, index) => (
-                                  <td
-                                    key={`${row.schedule_id}-${route.stations[index]?.station_id ?? index}`}
-                                    className={`border-b border-r border-slate-200 px-4 py-3 text-center last:border-r-0 group-last:border-b-0 group-hover:bg-blue-50/40 ${
-                                      time === "—" ? "text-slate-300" : "text-slate-700"
-                                    }`}
+                                {route.stations.map((station) => (
+                                  <th
+                                    key={station.station_id}
+                                    scope="col"
+                                    className="sticky top-0 z-20 min-w-32 max-w-48 border-b border-r border-slate-200 bg-blue-50 px-4 py-3 text-center font-semibold text-slate-800 last:border-r-0"
                                   >
-                                    {time}
-                                  </td>
+                                    <span className="whitespace-normal break-keep">
+                                      {station.station_name}
+                                    </span>
+                                  </th>
                                 ))}
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                            </thead>
+                            <tbody>
+                              {route.rows.map((row) => (
+                                <tr key={row.schedule_id} className="group">
+                                  <th
+                                    scope="row"
+                                    className="sticky left-0 z-10 border-b border-r border-slate-200 bg-slate-50 px-4 py-3 text-center font-semibold text-blue-700 group-last:border-b-0 group-hover:bg-blue-50"
+                                  >
+                                    {row.number}
+                                  </th>
+                                  {row.times.map((time, index) => (
+                                    <td
+                                      key={`${row.schedule_id}-${route.stations[index]?.station_id ?? index}`}
+                                      className={`border-b border-r border-slate-200 px-4 py-3 text-center last:border-r-0 group-last:border-b-0 group-hover:bg-blue-50/40 ${
+                                        time === "—" ? "text-slate-300" : "text-slate-700"
+                                      }`}
+                                    >
+                                      {time}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
                     </article>
                   ))}
                 </div>
