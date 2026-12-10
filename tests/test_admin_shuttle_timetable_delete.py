@@ -232,6 +232,20 @@ class AdminShuttleTimetableDeleteTests(unittest.TestCase):
         self.assertEqual(preview["active_exception_count"], 1)
         self.assertEqual(preview["upcoming_exception_count"], 1)
 
+    def test_delete_preview_does_not_warn_about_inactive_exceptions(self):
+        with self.SessionLocal() as db:
+            for exception in db.query(ScheduleException):
+                exception.is_activate = False
+            db.commit()
+        self.login()
+
+        preview = self.client.get("/api/admin-v2/shuttle-schedule-types/Vacation/delete-preview").json()
+
+        self.assertEqual(preview["exception_count"], 3)
+        self.assertEqual(preview["active_exception_count"], 0)
+        self.assertEqual(preview["upcoming_exception_count"], 0)
+        self.assertEqual(preview["past_exception_count"], 3)
+
     def test_delete_preview_marks_base_type(self):
         self.login()
 

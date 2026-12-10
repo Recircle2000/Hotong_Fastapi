@@ -19,6 +19,7 @@ class AdminScheduleTypeDeletePreview(BaseModel):
     # 지연 제보 화면에서 관리자가 확정한 회차 운행 상태. 회차와 함께 사라진다.
     run_override_count: int
     exception_count: int
+    # 지난 것과 꺼진 것은 past로 센다. active·upcoming은 앱에 실제로 적용되는(켜진) 예외만이다.
     past_exception_count: int
     active_exception_count: int
     upcoming_exception_count: int

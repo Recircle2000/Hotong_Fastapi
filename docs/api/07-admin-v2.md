@@ -527,7 +527,7 @@ CSV 일괄 등록도 같은 방식이다. 시간표 관리 화면의 [CSV 내보
 | `route_count`, `schedule_count` | int | |
 | `run_override_count` | int | 지연 제보에서 확정한 결행·정상 기록 수 |
 | `exception_count` | int | 이 유형의 일정 예외 수. 아래 셋의 합 |
-| `past_exception_count` / `active_exception_count` / `upcoming_exception_count` | int | 오늘 기준 지난 / 적용 중 / 예정 |
+| `past_exception_count` / `active_exception_count` / `upcoming_exception_count` | int | 오늘 기준 지난 / 적용 중 / 예정. 꺼진(`is_activate=false`) 예외는 앱에 영향이 없으므로 지난 쪽으로 센다 |
 
 | 상태 | `detail.code` | 경우 |
 |---|---|---|

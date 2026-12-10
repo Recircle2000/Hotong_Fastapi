@@ -124,7 +124,8 @@ def _exception_counts(db: Session, schedule_type: str, today: date) -> Exception
         .all()
     )
     for exception in exceptions:
-        if exception.end_date < today:
+        # 꺼진 예외는 앱 시간표에 영향이 없으므로 "적용 중·예정" 경고에 세지 않는다.
+        if exception.end_date < today or not exception.is_activate:
             counts.past += 1
         elif exception.start_date > today:
             counts.upcoming += 1
