@@ -1,4 +1,6 @@
-from pydantic import BaseModel
+from datetime import time
+
+from pydantic import BaseModel, Field
 
 
 class AdminTimetableClearResponse(BaseModel):
@@ -29,3 +31,27 @@ class AdminScheduleTypeDeleteResponse(BaseModel):
     schedule_type: str
     deleted_schedule_count: int
     deleted_exception_count: int
+
+
+class AdminTimetableRowInput(BaseModel):
+    # 기존 회차면 ID, 새로 추가한 행이면 null.
+    schedule_id: int | None = None
+    # station_ids와 같은 순서·길이. 그 정류장에 서지 않으면 null.
+    times: list[time | None]
+
+
+class AdminTimetableSaveRequest(BaseModel):
+    # 표의 열(정류장) 순서. 칸의 stop_order는 이 순서를 따른다.
+    station_ids: list[int] = Field(min_length=1, max_length=80)
+    rows: list[AdminTimetableRowInput] = Field(max_length=500)
+    # 편집을 시작할 때 화면에 있던 회차 ID. 그 사이 다른 곳에서 회차가 늘거나 지워졌으면 409로 막는다.
+    base_schedule_ids: list[int] = Field(default_factory=list)
+
+
+class AdminTimetableSaveResponse(BaseModel):
+    schedule_type: str
+    route_id: int
+    created_count: int
+    updated_count: int
+    deleted_count: int
+    unchanged_count: int

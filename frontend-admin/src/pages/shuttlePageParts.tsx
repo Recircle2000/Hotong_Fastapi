@@ -1,17 +1,9 @@
 import type { FormEvent } from "react";
 
 import type {
-  ShuttleSchedule,
   ShuttleScheduleException,
   ShuttleScheduleType,
-  ShuttleStation,
 } from "../lib/shuttleTypes";
-
-export type ShuttleStopForm = {
-  station_id: string;
-  arrival_time: string;
-  stop_order: number;
-};
 
 export type ScheduleTypeFormState = {
   code: string;
@@ -80,147 +72,6 @@ export function ToggleField({
       />
       {label}
     </label>
-  );
-}
-
-export function StopRow({
-  stop,
-  stations,
-  onChange,
-  onRemove,
-}: {
-  stop: ShuttleStopForm;
-  stations: ShuttleStation[];
-  onChange: (key: keyof ShuttleStopForm, value: string | number) => void;
-  onRemove: () => void;
-}) {
-  return (
-    <div className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
-      <select
-        className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-        value={stop.station_id}
-        onChange={(event) => onChange("station_id", event.target.value)}
-      >
-        <option value="">정류장 선택</option>
-        {stations.map((station) => (
-          <option key={station.id} value={station.id}>
-            {station.name}
-          </option>
-        ))}
-      </select>
-      <div className="grid gap-3 md:grid-cols-[1fr_120px_auto]">
-        <input
-          type="time"
-          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-          value={stop.arrival_time}
-          onChange={(event) => onChange("arrival_time", event.target.value)}
-        />
-        <input
-          type="number"
-          min={1}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-          value={stop.stop_order}
-          onChange={(event) => onChange("stop_order", Number(event.target.value))}
-        />
-        <button
-          type="button"
-          onClick={onRemove}
-          className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700 transition hover:bg-rose-100"
-        >
-          삭제
-        </button>
-      </div>
-    </div>
-  );
-}
-
-export function ScheduleTable({
-  schedules,
-  allSelected,
-  selectedIds,
-  onToggleAll,
-  onToggleOne,
-  getRouteLabel,
-  getScheduleTypeLabel,
-  onEdit,
-  onDelete,
-}: {
-  schedules: ShuttleSchedule[];
-  allSelected: boolean;
-  selectedIds: number[];
-  onToggleAll: (checked: boolean) => void;
-  onToggleOne: (scheduleId: number, checked: boolean) => void;
-  getRouteLabel: (routeId: number) => string;
-  getScheduleTypeLabel: (scheduleType: string) => string;
-  onEdit: (schedule: ShuttleSchedule) => void;
-  onDelete: (scheduleId: number) => void;
-}) {
-  return (
-    <div className="mt-4 overflow-x-auto">
-      <table className="min-w-full text-left text-sm">
-        <thead className="bg-slate-50 text-slate-600">
-          <tr>
-            <th className="px-4 py-3 font-medium">
-              <input
-                type="checkbox"
-                checked={allSelected}
-                onChange={(event) => onToggleAll(event.target.checked)}
-              />
-            </th>
-            <th className="px-4 py-3 font-medium">ID</th>
-            <th className="px-4 py-3 font-medium">노선</th>
-            <th className="px-4 py-3 font-medium">유형</th>
-            <th className="px-4 py-3 font-medium">출발</th>
-            <th className="px-4 py-3 font-medium">도착</th>
-            <th className="px-4 py-3 font-medium">관리</th>
-          </tr>
-        </thead>
-        <tbody>
-          {schedules.length === 0 ? (
-            <tr>
-              <td className="px-4 py-8 text-center text-slate-500" colSpan={7}>
-                조회된 시간표가 없습니다.
-              </td>
-            </tr>
-          ) : (
-            schedules.map((schedule) => (
-              <tr key={schedule.id} className="border-t border-slate-200">
-                <td className="px-4 py-3">
-                  <input
-                    type="checkbox"
-                    checked={selectedIds.includes(schedule.id)}
-                    onChange={(event) => onToggleOne(schedule.id, event.target.checked)}
-                  />
-                </td>
-                <td className="px-4 py-3 text-slate-500">{schedule.id}</td>
-                <td className="px-4 py-3">{getRouteLabel(schedule.route_id)}</td>
-                <td className="px-4 py-3">{getScheduleTypeLabel(schedule.schedule_type)}</td>
-                <td className="px-4 py-3">{schedule.start_time.slice(0, 5)}</td>
-                <td className="px-4 py-3">{schedule.end_time.slice(0, 5)}</td>
-                <td className="px-4 py-3">
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onEdit(schedule)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-                    >
-                      수정
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDelete(schedule.id)}
-                      className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 transition hover:bg-rose-100"
-                    >
-                      삭제
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))
-          )}
-        </tbody>
-      </table>
-    </div>
   );
 }
 

@@ -4,13 +4,14 @@
 """
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, time
+from typing import Sequence
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
 from models.schedule_types import ScheduleException, ScheduleType
-from models.shuttle import Schedule, ScheduleStop
+from models.shuttle import Schedule, ScheduleStop, ShuttleRoute, ShuttleStation
 from models.shuttle_delay import ShuttleDelayReport, ShuttleRunOverride
 from utils.redis_client import delete_pattern
 
@@ -215,4 +216,172 @@ def delete_schedule_type_completely(db: Session, schedule_type: str) -> dict:
         "schedule_type": schedule_type,
         "deleted_schedule_count": len(schedule_ids),
         "deleted_exception_count": exception_count,
+    }
+
+
+@dataclass
+class TimetableRowInput:
+    schedule_id: int | None
+    times: Sequence[time | None]
+
+
+def _validate_rows(station_ids: list[int], rows: Sequence[TimetableRowInput]) -> None:
+    for row_number, row in enumerate(rows, start=1):
+        if len(row.times) != len(station_ids):
+            raise TimetableAdminError(
+                400, "INVALID_ROW", f"{row_number}번째 행의 칸 수가 정류장 수와 다릅니다."
+            )
+        filled = [value for value in row.times if value is not None]
+        if not filled:
+            raise TimetableAdminError(
+                400, "EMPTY_ROW", f"{row_number}번째 행에 시각이 하나도 없습니다. 지우려면 행을 삭제하세요."
+            )
+        # 오타(예: 18:05를 08:05로)를 막는다. 같은 시각이 이어지는 것은 허용한다.
+        if any(later < earlier for earlier, later in zip(filled, filled[1:])):
+            raise TimetableAdminError(
+                400, "TIME_ORDER", f"{row_number}번째 행의 시각이 앞 정류장보다 이릅니다."
+            )
+
+
+def _desired_stops(station_ids: list[int], times: Sequence[time | None]) -> list[tuple[int, time, int]]:
+    """(station_id, arrival_time, stop_order). stop_order는 표의 열 순서를 따른다."""
+    return [
+        (station_id, value, order)
+        for order, (station_id, value) in enumerate(zip(station_ids, times), start=1)
+        if value is not None
+    ]
+
+
+def _same_stops(schedule: Schedule, desired: list[tuple[int, time, int]]) -> bool:
+    """정류장 순서와 시각만 비교한다. 예전 데이터의 stop_order가 1,2,4처럼 띄어 있어도 같은 회차로 본다."""
+    current = [
+        (stop.station_id, stop.arrival_time)
+        for stop in sorted(schedule.stops, key=lambda item: (item.stop_order, item.id))
+    ]
+    return current == [(station_id, value) for station_id, value, _ in desired]
+
+
+def save_route_timetable(
+    db: Session,
+    schedule_type: str,
+    route_id: int,
+    station_ids: list[int],
+    rows: Sequence[TimetableRowInput],
+    base_schedule_ids: Sequence[int],
+) -> dict:
+    """편집한 노선 표 하나를 저장한다.
+
+    기존 회차는 ID를 유지한 채 바뀐 것만 고치고(지연 제보의 운행 상태 기록이 남는다),
+    새 행은 회차로 만들고, 표에서 빠진 회차는 지운다. 한 트랜잭션으로 처리한다.
+    """
+    if db.get(ShuttleRoute, route_id) is None:
+        raise TimetableAdminError(404, "ROUTE_NOT_FOUND", f"노선 {route_id}을(를) 찾을 수 없습니다.")
+
+    existing = (
+        db.query(Schedule)
+        .filter(Schedule.schedule_type == schedule_type, Schedule.route_id == route_id)
+        .all()
+    )
+    type_exists = (
+        db.query(ScheduleType.id).filter(ScheduleType.schedule_type == schedule_type).first()
+        is not None
+    )
+    if not type_exists and not existing:
+        raise TimetableAdminError(
+            404, "SCHEDULE_TYPE_NOT_FOUND", f"일정 유형 '{schedule_type}'을 찾을 수 없습니다."
+        )
+
+    if len(set(station_ids)) != len(station_ids):
+        raise TimetableAdminError(400, "DUPLICATE_STATION", "같은 정류장이 두 열에 있습니다.")
+    found_station_ids = {
+        station_id
+        for (station_id,) in db.query(ShuttleStation.id).filter(ShuttleStation.id.in_(station_ids))
+    }
+    missing_stations = [station_id for station_id in station_ids if station_id not in found_station_ids]
+    if missing_stations:
+        raise TimetableAdminError(
+            404, "STATION_NOT_FOUND", f"정류장 {missing_stations[0]}을(를) 찾을 수 없습니다."
+        )
+
+    _validate_rows(station_ids, rows)
+
+    existing_by_id = {schedule.id: schedule for schedule in existing}
+    if set(existing_by_id) != set(base_schedule_ids):
+        raise TimetableAdminError(
+            409,
+            "STALE_TIMETABLE",
+            "편집하는 동안 이 시간표가 다른 곳에서 바뀌었습니다. 새로고침한 뒤 다시 편집하세요.",
+        )
+
+    requested_ids = [row.schedule_id for row in rows if row.schedule_id is not None]
+    if len(set(requested_ids)) != len(requested_ids):
+        raise TimetableAdminError(400, "DUPLICATE_SCHEDULE", "같은 회차가 두 행에 있습니다.")
+    unknown_ids = [schedule_id for schedule_id in requested_ids if schedule_id not in existing_by_id]
+    if unknown_ids:
+        raise TimetableAdminError(
+            400,
+            "SCHEDULE_MISMATCH",
+            f"회차 {unknown_ids[0]}은(는) 이 노선·유형의 회차가 아닙니다.",
+        )
+
+    created = updated = unchanged = 0
+    delete_ids = [schedule_id for schedule_id in existing_by_id if schedule_id not in set(requested_ids)]
+
+    try:
+        _delete_schedules(db, delete_ids)
+
+        for row in rows:
+            desired = _desired_stops(station_ids, row.times)
+            start_time, end_time = desired[0][1], desired[-1][1]
+
+            if row.schedule_id is None:
+                schedule = Schedule(
+                    route_id=route_id,
+                    schedule_type=schedule_type,
+                    start_time=start_time,
+                    end_time=end_time,
+                )
+                db.add(schedule)
+                db.flush()
+                created += 1
+            else:
+                schedule = existing_by_id[row.schedule_id]
+                if (
+                    _same_stops(schedule, desired)
+                    and schedule.start_time == start_time
+                    and schedule.end_time == end_time
+                ):
+                    unchanged += 1
+                    continue
+                schedule.start_time = start_time
+                schedule.end_time = end_time
+                db.query(ScheduleStop).filter(ScheduleStop.schedule_id == schedule.id).delete(
+                    synchronize_session=False
+                )
+                updated += 1
+
+            for station_id, arrival_time, stop_order in desired:
+                db.add(
+                    ScheduleStop(
+                        schedule_id=schedule.id,
+                        station_id=station_id,
+                        arrival_time=arrival_time,
+                        stop_order=stop_order,
+                    )
+                )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    if created or updated or delete_ids:
+        invalidate_timetable_caches()
+
+    return {
+        "schedule_type": schedule_type,
+        "route_id": route_id,
+        "created_count": created,
+        "updated_count": updated,
+        "deleted_count": len(delete_ids),
+        "unchanged_count": unchanged,
     }

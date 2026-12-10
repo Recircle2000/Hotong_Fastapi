@@ -8,29 +8,18 @@ import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { ApiError } from "../lib/api";
 import {
   clearShuttleCache,
-  createShuttleSchedule,
   createShuttleScheduleException,
   createShuttleScheduleType,
-  deleteShuttleSchedule,
   deleteShuttleScheduleException,
-  getShuttleRoutes,
   getShuttleScheduleExceptions,
-  getShuttleScheduleStops,
-  getShuttleSchedules,
   getShuttleScheduleTypes,
-  getShuttleStations,
-  updateShuttleSchedule,
   updateShuttleScheduleException,
   updateShuttleScheduleType,
 } from "../lib/shuttleApi";
 import type {
-  ShuttleRoute,
-  ShuttleSchedule,
   ShuttleScheduleException,
   ShuttleScheduleExceptionPayload,
-  ShuttleSchedulePayload,
   ShuttleScheduleType,
-  ShuttleStation,
 } from "../lib/shuttleTypes";
 import { useToast } from "../toast/ToastProvider";
 import { ShuttleHolidayPanel } from "./ShuttleHolidayPanel";
@@ -39,13 +28,10 @@ import {
   ExceptionForm,
   ExceptionTable,
   type ExceptionFormState,
-  ScheduleTable,
   ScheduleTypeForm,
   ScheduleTypeTable,
   SummaryCard,
   type ScheduleTypeFormState,
-  StopRow,
-  type ShuttleStopForm,
 } from "./shuttlePageParts";
 
 type BannerState = {
@@ -73,42 +59,6 @@ const EMPTY_EXCEPTION_FORM: ExceptionFormState = {
   include_holiday: false,
 };
 
-type ScheduleFormState = {
-  route_id: string;
-  schedule_type: string;
-  start_time: string;
-  end_time: string;
-  stops: ShuttleStopForm[];
-};
-
-function createEmptyStop(order = 1): ShuttleStopForm {
-  return { station_id: "", arrival_time: "", stop_order: order };
-}
-
-function createEmptyScheduleForm(): ScheduleFormState {
-  return {
-    route_id: "",
-    schedule_type: "",
-    start_time: "",
-    end_time: "",
-    stops: [createEmptyStop()],
-  };
-}
-
-function toApiTime(value: string) {
-  if (!value) return "";
-  if (/^\d{2}:\d{2}:\d{2}$/.test(value)) return value;
-  if (/^\d{1,2}:\d{2}$/.test(value)) {
-    const [hours, minutes] = value.split(":");
-    return `${hours.padStart(2, "0")}:${minutes}:00`;
-  }
-  return value;
-}
-
-function toInputTime(value: string) {
-  return value ? value.slice(0, 5) : "";
-}
-
 export function ShuttleScheduleTypesPage() {
   const navigate = useNavigate();
   const { logout } = useAuth();
@@ -116,22 +66,12 @@ export function ShuttleScheduleTypesPage() {
   useDocumentTitle("셔틀 일정 유형");
 
   const [banner, setBanner] = useState<BannerState>(null);
-  const [routes, setRoutes] = useState<ShuttleRoute[]>([]);
-  const [stations, setStations] = useState<ShuttleStation[]>([]);
   const [scheduleTypes, setScheduleTypes] = useState<ShuttleScheduleType[]>([]);
   const [exceptions, setExceptions] = useState<ShuttleScheduleException[]>([]);
-  const [schedules, setSchedules] = useState<ShuttleSchedule[]>([]);
-  const [selectedRouteId, setSelectedRouteId] = useState("");
-  const [selectedScheduleType, setSelectedScheduleType] = useState("");
-  const [selectedScheduleIds, setSelectedScheduleIds] = useState<number[]>([]);
-  const [scheduleForm, setScheduleForm] = useState<ScheduleFormState>(createEmptyScheduleForm);
-  const [editingScheduleId, setEditingScheduleId] = useState<number | null>(null);
   const [typeForm, setTypeForm] = useState<ScheduleTypeFormState>(EMPTY_TYPE_FORM);
   const [editingTypeCode, setEditingTypeCode] = useState<string | null>(null);
   const [exceptionForm, setExceptionForm] = useState<ExceptionFormState>(EMPTY_EXCEPTION_FORM);
   const [isBootstrapping, setIsBootstrapping] = useState(true);
-  const [isSearching, setIsSearching] = useState(false);
-  const [isSavingSchedule, setIsSavingSchedule] = useState(false);
   const [isSavingType, setIsSavingType] = useState(false);
   const [isSavingException, setIsSavingException] = useState(false);
   const [deleteTypeCode, setDeleteTypeCode] = useState<string | null>(null);
@@ -177,14 +117,10 @@ export function ShuttleScheduleTypesPage() {
   async function loadReferences() {
     setIsBootstrapping(true);
     try {
-      const [nextRoutes, nextStations, nextScheduleTypes, nextExceptions] = await Promise.all([
-        getShuttleRoutes(),
-        getShuttleStations(),
+      const [nextScheduleTypes, nextExceptions] = await Promise.all([
         getShuttleScheduleTypes(),
         getShuttleScheduleExceptions(),
       ]);
-      setRoutes(nextRoutes);
-      setStations(nextStations);
       setScheduleTypes(nextScheduleTypes);
       setExceptions(nextExceptions);
     } catch (error) {
@@ -198,20 +134,10 @@ export function ShuttleScheduleTypesPage() {
     void loadReferences();
   }, []);
 
-  function getRouteLabel(routeId: number) {
-    const route = routes.find((item) => item.id === routeId);
-    return route ? `${route.route_name} (${route.direction})` : `노선 ${routeId}`;
-  }
-
   function getScheduleTypeLabel(code: string) {
     const match = scheduleTypes.find((item) => item.schedule_type === code);
     if (!match) return code;
     return `${match.schedule_type_name}${match.is_activate ? "" : " (비활성화)"}`;
-  }
-
-  function resetScheduleForm() {
-    setEditingScheduleId(null);
-    setScheduleForm(createEmptyScheduleForm());
   }
 
   function resetTypeForm() {
@@ -221,179 +147,6 @@ export function ShuttleScheduleTypesPage() {
 
   function resetExceptionForm() {
     setExceptionForm(EMPTY_EXCEPTION_FORM);
-  }
-
-  function updateStop(index: number, key: keyof ShuttleStopForm, value: string | number) {
-    setScheduleForm((current) => ({
-      ...current,
-      stops: current.stops.map((stop, stopIndex) =>
-        stopIndex === index ? { ...stop, [key]: value } : stop,
-      ),
-    }));
-  }
-
-  function addStop() {
-    setScheduleForm((current) => ({
-      ...current,
-      stops: [...current.stops, createEmptyStop(current.stops.length + 1)],
-    }));
-  }
-
-  function removeStop(index: number) {
-    setScheduleForm((current) => {
-      const nextStops = current.stops.filter((_, stopIndex) => stopIndex !== index);
-      return {
-        ...current,
-        stops:
-          nextStops.length > 0
-            ? nextStops.map((stop, stopIndex) => ({
-                ...stop,
-                stop_order: stopIndex + 1,
-              }))
-            : [createEmptyStop()],
-      };
-    });
-  }
-
-  async function searchSchedules(routeIdOverride?: number, scheduleTypeOverride?: string) {
-    const routeId = routeIdOverride ?? Number(selectedRouteId);
-    const scheduleType = scheduleTypeOverride ?? selectedScheduleType;
-    if (!routeId || !scheduleType) {
-      setBanner({ tone: "error", message: "노선과 일정 유형을 선택하세요." });
-      return;
-    }
-    setIsSearching(true);
-    try {
-      const nextSchedules = await getShuttleSchedules(routeId, scheduleType);
-      setSchedules(nextSchedules);
-      setSelectedScheduleIds([]);
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) {
-        setSchedules([]);
-        setSelectedScheduleIds([]);
-      } else {
-        await handleError(error, "시간표를 불러오지 못했습니다.");
-      }
-    } finally {
-      setIsSearching(false);
-    }
-  }
-
-  async function editSchedule(schedule: ShuttleSchedule) {
-    try {
-      const stops = await getShuttleScheduleStops(schedule.id);
-      setEditingScheduleId(schedule.id);
-      setScheduleForm({
-        route_id: String(schedule.route_id),
-        schedule_type: schedule.schedule_type,
-        start_time: toInputTime(schedule.start_time),
-        end_time: toInputTime(schedule.end_time),
-        stops:
-          stops.length > 0
-            ? stops.map((stop) => ({
-                station_id: String(stop.station_id),
-                arrival_time: toInputTime(stop.arrival_time),
-                stop_order: stop.stop_order,
-              }))
-            : [createEmptyStop()],
-      });
-    } catch (error) {
-      await handleError(error, "시간표 상세를 불러오지 못했습니다.");
-    }
-  }
-
-  async function handleScheduleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-
-    if (
-      !scheduleForm.route_id ||
-      !scheduleForm.schedule_type ||
-      !scheduleForm.start_time ||
-      !scheduleForm.end_time
-    ) {
-      setBanner({ tone: "error", message: "노선, 일정 유형, 시간을 모두 입력하세요." });
-      return;
-    }
-
-    if (scheduleForm.stops.some((stop) => !stop.station_id || !stop.arrival_time)) {
-      setBanner({ tone: "error", message: "모든 정류장 정보를 입력하세요." });
-      return;
-    }
-
-    const payload: ShuttleSchedulePayload = {
-      route_id: Number(scheduleForm.route_id),
-      schedule_type: scheduleForm.schedule_type,
-      start_time: toApiTime(scheduleForm.start_time),
-      end_time: toApiTime(scheduleForm.end_time),
-      stops: [...scheduleForm.stops]
-        .sort((left, right) => left.stop_order - right.stop_order)
-        .map((stop, index) => ({
-          station_id: Number(stop.station_id),
-          arrival_time: toApiTime(stop.arrival_time),
-          stop_order: index + 1,
-        })),
-    };
-
-    setIsSavingSchedule(true);
-
-    try {
-      if (editingScheduleId) {
-        await updateShuttleSchedule(editingScheduleId, payload);
-        setBanner({ tone: "success", message: "시간표를 수정했습니다." });
-      } else {
-        await createShuttleSchedule(payload);
-        setBanner({ tone: "success", message: "시간표를 추가했습니다." });
-      }
-
-      resetScheduleForm();
-
-      if (Number(selectedRouteId) === payload.route_id && selectedScheduleType === payload.schedule_type) {
-        await searchSchedules(payload.route_id, payload.schedule_type);
-      }
-    } catch (error) {
-      await handleError(error, "시간표 저장에 실패했습니다.");
-    } finally {
-      setIsSavingSchedule(false);
-    }
-  }
-
-  async function removeSchedule(scheduleId: number) {
-    if (!window.confirm("이 시간표를 삭제하시겠습니까?")) {
-      return;
-    }
-
-    try {
-      await deleteShuttleSchedule(scheduleId);
-      setBanner({ tone: "success", message: "시간표를 삭제했습니다." });
-      if (editingScheduleId === scheduleId) {
-        resetScheduleForm();
-      }
-      await searchSchedules();
-    } catch (error) {
-      await handleError(error, "시간표 삭제에 실패했습니다.");
-    }
-  }
-
-  async function removeSelectedSchedules() {
-    if (selectedScheduleIds.length === 0) {
-      setBanner({ tone: "error", message: "삭제할 시간표를 선택하세요." });
-      return;
-    }
-
-    if (!window.confirm(`선택한 시간표 ${selectedScheduleIds.length}개를 삭제하시겠습니까?`)) {
-      return;
-    }
-
-    try {
-      for (const scheduleId of selectedScheduleIds) {
-        await deleteShuttleSchedule(scheduleId);
-      }
-      setBanner({ tone: "success", message: "선택한 시간표를 삭제했습니다." });
-      setSelectedScheduleIds([]);
-      await searchSchedules();
-    } catch (error) {
-      await handleError(error, "선택 삭제에 실패했습니다.");
-    }
   }
 
   async function handleTypeSubmit(event: FormEvent<HTMLFormElement>) {
@@ -508,10 +261,6 @@ export function ShuttleScheduleTypesPage() {
     }
   }
 
-  const allSelected =
-    schedules.length > 0 &&
-    schedules.every((schedule) => selectedScheduleIds.includes(schedule.id));
-
   return (
     <AdminShell
       title="셔틀 일정 유형"
@@ -529,8 +278,11 @@ export function ShuttleScheduleTypesPage() {
       summary={
         <>
           <div className="motion-enter motion-enter-delay-1 grid gap-3 sm:grid-cols-3 xl:max-w-3xl">
-            <SummaryCard label="노선 수" value={String(routes.length)} />
             <SummaryCard label="일정 유형" value={String(scheduleTypes.length)} />
+            <SummaryCard
+              label="활성 유형"
+              value={String(scheduleTypes.filter((item) => item.is_activate).length)}
+            />
             <SummaryCard label="예외 일정" value={String(exceptions.length)} />
           </div>
         </>
@@ -601,177 +353,6 @@ export function ShuttleScheduleTypesPage() {
           <div className="mt-6">
             <ShuttleHolidayPanel refreshKey={exceptions} />
           </div>
-          <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1.4fr)_minmax(360px,0.9fr)]">
-            <AdminPanel
-              title="회차 단건 조회"
-              description="표에서 바로 고치는 기능이 생기기 전까지 쓰는 화면입니다. 전체 시간표는 시간표 관리에서 봅니다."
-            >
-              <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-                <select
-                  className="rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-                  value={selectedRouteId}
-                  onChange={(event) => setSelectedRouteId(event.target.value)}
-                >
-                  <option value="">노선 선택</option>
-                  {routes.map((route) => (
-                    <option key={route.id} value={route.id}>
-                      {route.route_name} ({route.direction})
-                    </option>
-                  ))}
-                </select>
-                <select
-                  className="rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-                  value={selectedScheduleType}
-                  onChange={(event) => setSelectedScheduleType(event.target.value)}
-                >
-                  <option value="">일정 유형 선택</option>
-                  {scheduleTypes.map((scheduleType) => (
-                    <option
-                      key={scheduleType.schedule_type}
-                      value={scheduleType.schedule_type}
-                    >
-                      {getScheduleTypeLabel(scheduleType.schedule_type)}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => void searchSchedules()}
-                  className="rounded-lg bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:bg-blue-300"
-                  disabled={isSearching}
-                >
-                  {isSearching ? "조회 중..." : "조회"}
-                </button>
-              </div>
-              <div className="mt-4 flex items-center justify-between gap-3">
-                <div className="text-sm text-slate-500">조회 결과 {schedules.length}건</div>
-                <button
-                  type="button"
-                  onClick={removeSelectedSchedules}
-                  className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700 transition hover:bg-rose-100"
-                >
-                  선택 삭제
-                </button>
-              </div>
-              <ScheduleTable
-                schedules={schedules}
-                allSelected={allSelected}
-                selectedIds={selectedScheduleIds}
-                onToggleAll={(checked) =>
-                  setSelectedScheduleIds(checked ? schedules.map((schedule) => schedule.id) : [])
-                }
-                onToggleOne={(scheduleId, checked) =>
-                  setSelectedScheduleIds((current) =>
-                    checked ? [...current, scheduleId] : current.filter((value) => value !== scheduleId),
-                  )
-                }
-                getRouteLabel={getRouteLabel}
-                getScheduleTypeLabel={getScheduleTypeLabel}
-                onEdit={(schedule) => void editSchedule(schedule)}
-                onDelete={(scheduleId) => void removeSchedule(scheduleId)}
-              />
-            </AdminPanel>
-
-            <AdminPanel title={editingScheduleId ? "시간표 수정" : "시간표 추가"}>
-              <form className="space-y-4" onSubmit={handleScheduleSubmit}>
-                <select
-                  className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-                  value={scheduleForm.route_id}
-                  onChange={(event) =>
-                    setScheduleForm((current) => ({ ...current, route_id: event.target.value }))
-                  }
-                >
-                  <option value="">노선 선택</option>
-                  {routes.map((route) => (
-                    <option key={route.id} value={route.id}>
-                      {route.route_name} ({route.direction})
-                    </option>
-                  ))}
-                </select>
-                <select
-                  className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-                  value={scheduleForm.schedule_type}
-                  onChange={(event) =>
-                    setScheduleForm((current) => ({ ...current, schedule_type: event.target.value }))
-                  }
-                >
-                  <option value="">일정 유형 선택</option>
-                  {scheduleTypes.map((scheduleType) => (
-                    <option key={scheduleType.schedule_type} value={scheduleType.schedule_type}>
-                      {getScheduleTypeLabel(scheduleType.schedule_type)}
-                    </option>
-                  ))}
-                </select>
-                <div className="grid gap-3 md:grid-cols-2">
-                  <input
-                    type="time"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-                    value={scheduleForm.start_time}
-                    onChange={(event) =>
-                      setScheduleForm((current) => ({ ...current, start_time: event.target.value }))
-                    }
-                  />
-                  <input
-                    type="time"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-                    value={scheduleForm.end_time}
-                    onChange={(event) =>
-                      setScheduleForm((current) => ({ ...current, end_time: event.target.value }))
-                    }
-                  />
-                </div>
-                <div>
-                  <div className="mb-3 flex items-center justify-between">
-                    <div className="text-sm font-medium text-slate-700">정류장</div>
-                    <button
-                      type="button"
-                      onClick={addStop}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-                    >
-                      정류장 추가
-                    </button>
-                  </div>
-                  <div className="space-y-3">
-                    {scheduleForm.stops.map((stop, index) => (
-                      <StopRow
-                        key={`${editingScheduleId ?? "new"}-${index}`}
-                        stop={stop}
-                        stations={stations}
-                        onChange={(key, value) => updateStop(index, key, value)}
-                        onRemove={() => removeStop(index)}
-                      />
-                    ))}
-                  </div>
-                </div>
-                <div className="flex flex-wrap justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={resetScheduleForm}
-                    className="rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
-                  >
-                    양식 초기화
-                  </button>
-                  {editingScheduleId ? (
-                    <button
-                      type="button"
-                      onClick={() => void removeSchedule(editingScheduleId)}
-                      className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700 transition hover:bg-rose-100"
-                    >
-                      삭제
-                    </button>
-                  ) : null}
-                  <button
-                    type="submit"
-                    className="rounded-lg bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:bg-blue-300"
-                    disabled={isSavingSchedule}
-                  >
-                    {isSavingSchedule ? "저장 중..." : "저장"}
-                  </button>
-                </div>
-              </form>
-            </AdminPanel>
-          </div>
-
         </>
       )}
 

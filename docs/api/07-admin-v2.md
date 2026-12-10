@@ -60,6 +60,7 @@ SPA의 `apiRequest` 는 `detail` 이 문자열이면 그대로, 객체면 `messa
 | | PUT | [`/shuttle-stations/{station_id}`](#put-apiadmin-v2shuttle-stationsstation_id) |
 | | DELETE | [`/shuttle-stations/{station_id}`](#delete-apiadmin-v2shuttle-stationsstation_id) |
 | | GET | [`/shuttle-timetable`](#get-apiadmin-v2shuttle-timetable) |
+| | PUT | [`/shuttle-timetable/{schedule_type}/routes/{route_id}`](#put-apiadmin-v2shuttle-timetableschedule_typeroutesroute_id) |
 | | DELETE | [`/shuttle-timetable/{schedule_type}`](#delete-apiadmin-v2shuttle-timetableschedule_type) |
 | | GET | [`/shuttle-schedule-types/{schedule_type}/delete-preview`](#get-apiadmin-v2shuttle-schedule-typesschedule_typedelete-preview) |
 | | DELETE | [`/shuttle-schedule-types/{schedule_type}`](#delete-apiadmin-v2shuttle-schedule-typesschedule_type) |
@@ -116,7 +117,7 @@ sequenceDiagram
     API-->>SPA: 200 (세션 비움)
 ```
 
-셔틀 시간표의 **조회**는 이 문서의 `/shuttle-timetable` 을, **생성·수정·삭제**는 [`/shuttle/admin/*`](02-shuttle.md#관리-api)(JWT 방식)을 쓴다. 그래서 SPA가 세션을 JWT로 한 번 바꾸는 단계가 있다.
+셔틀 시간표의 **조회·표 편집·일괄 삭제**는 이 문서의 `/shuttle-timetable` 계열을, **CSV·붙여넣기 등록과 일정 유형·예외 관리**는 [`/shuttle/admin/*`](02-shuttle.md#관리-api)(JWT 방식)을 쓴다. 그래서 SPA가 세션을 JWT로 한 번 바꾸는 단계가 있다.
 
 ## POST /api/admin-v2/auth/login
 
@@ -498,6 +499,48 @@ sequenceDiagram
 회차마다 별도 요청·별도 트랜잭션이므로, 중간에 실패하면 그 앞까지 등록된 회차는 남는다.
 
 CSV 일괄 등록도 같은 방식이다. 시간표 관리 화면의 [CSV 내보내기]로 받은 파일은 노선마다 `routeID` 행으로 시작하는 블록이 이어진 형식이라, 그대로 다시 올리면 노선별로 나눠 등록된다(`stationName`·`노선` 행은 사람이 읽는 용도라 무시한다).
+
+## PUT /api/admin-v2/shuttle-timetable/{schedule_type}/routes/{route_id}
+
+시간표 관리 화면의 [표 편집]에서 고친 노선 표 하나를 통째로 저장한다. 서버가 DB와 비교해 **바뀐 회차만** 고친다.
+
+- **소스**: `routers/admin_v2_shuttle_timetable.py` → `services/shuttle_timetable_admin.py` `save_route_timetable`
+- 기존 회차는 ID를 유지한 채 정류장 시각을 바꾼다. 그래서 지연 제보의 결행·정상 기록(`shuttle_run_overrides`)이 남는다.
+- `schedule_id` 가 null인 행은 새 회차로 만들고, 요청에 없는 기존 회차는 지운다(`rows: []` 면 노선 시간표 전체 삭제).
+- `start_time`/`end_time` 은 그 행의 첫·마지막 시각으로 정한다. 칸의 `stop_order` 는 `station_ids` 순서(1부터)를 따른다.
+- 정류장 순서와 시각이 같은 회차는 건드리지 않는다(예전 데이터의 `stop_order` 가 1, 2, 4처럼 띄어 있어도 그대로 둔다).
+- 한 트랜잭션으로 처리하고, 바뀐 것이 있을 때만 셔틀 캐시를 비운다.
+
+**요청**
+
+```json
+{
+  "station_ids": [1, 3, 7],
+  "base_schedule_ids": [120, 121],
+  "rows": [
+    { "schedule_id": 120, "times": ["08:00", "08:25", "08:50"] },
+    { "schedule_id": null, "times": ["12:00", null, "12:40"] }
+  ]
+}
+```
+
+| 필드 | 설명 |
+|---|---|
+| `station_ids` | 표의 열(정류장) 순서. 1~80개, 중복 불가 |
+| `rows[].times` | `station_ids` 와 같은 길이. `HH:MM`, 서지 않으면 null |
+| `base_schedule_ids` | 편집을 시작할 때 화면에 있던 회차 ID 전부. DB와 다르면 409 |
+
+**응답 200**: `{ "schedule_type": "Weekday", "route_id": 1, "created_count": 1, "updated_count": 1, "deleted_count": 1, "unchanged_count": 0 }`
+
+| 상태 | `detail.code` | 경우 |
+|---|---|---|
+| 400 | `INVALID_ROW` | 행의 칸 수가 정류장 수와 다름 |
+| 400 | `EMPTY_ROW` | 시각이 하나도 없는 행 |
+| 400 | `TIME_ORDER` | 뒤 정류장 시각이 앞 정류장보다 이름(같은 시각은 허용) |
+| 400 | `DUPLICATE_STATION` / `DUPLICATE_SCHEDULE` | 같은 정류장·회차가 두 번 |
+| 400 | `SCHEDULE_MISMATCH` | 다른 노선·유형의 회차 ID |
+| 404 | `ROUTE_NOT_FOUND` / `STATION_NOT_FOUND` / `SCHEDULE_TYPE_NOT_FOUND` | |
+| 409 | `STALE_TIMETABLE` | 편집하는 동안 다른 곳에서 회차가 늘거나 지워짐. 새로고침 후 다시 편집 |
 
 ## DELETE /api/admin-v2/shuttle-timetable/{schedule_type}
 

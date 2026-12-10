@@ -8,12 +8,16 @@ from schemas.shuttle_timetable_admin import (
     AdminScheduleTypeDeletePreview,
     AdminScheduleTypeDeleteResponse,
     AdminTimetableClearResponse,
+    AdminTimetableSaveRequest,
+    AdminTimetableSaveResponse,
 )
 from services.shuttle_timetable_admin import (
     TimetableAdminError,
+    TimetableRowInput,
     build_schedule_type_delete_preview,
     clear_schedule_type_timetable,
     delete_schedule_type_completely,
+    save_route_timetable,
 )
 
 # 조회(GET /api/admin-v2/shuttle-timetable)는 routers/admin_v2.py에 있다.
@@ -24,6 +28,32 @@ def _raise(exc: TimetableAdminError) -> None:
     raise HTTPException(
         status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}
     ) from exc
+
+
+@router.put(
+    "/shuttle-timetable/{schedule_type}/routes/{route_id}",
+    response_model=AdminTimetableSaveResponse,
+)
+def save_admin_route_timetable(
+    schedule_type: str,
+    route_id: int,
+    payload: AdminTimetableSaveRequest,
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    """시간표 관리 화면에서 편집한 노선 표 하나를 통째로 저장한다."""
+    del current_admin
+    try:
+        return save_route_timetable(
+            db,
+            schedule_type,
+            route_id,
+            station_ids=payload.station_ids,
+            rows=[TimetableRowInput(row.schedule_id, row.times) for row in payload.rows],
+            base_schedule_ids=payload.base_schedule_ids,
+        )
+    except TimetableAdminError as exc:
+        _raise(exc)
 
 
 @router.delete(
