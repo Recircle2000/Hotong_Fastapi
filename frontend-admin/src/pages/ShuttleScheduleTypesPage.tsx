@@ -1,4 +1,4 @@
-import { type ChangeEvent, type DragEvent, FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthProvider";
@@ -13,7 +13,6 @@ import {
   createShuttleScheduleType,
   deleteShuttleSchedule,
   deleteShuttleScheduleException,
-  deleteShuttleScheduleType,
   getShuttleRoutes,
   getShuttleScheduleExceptions,
   getShuttleScheduleStops,
@@ -24,7 +23,6 @@ import {
   updateShuttleScheduleException,
   updateShuttleScheduleType,
 } from "../lib/shuttleApi";
-import { parseCsvRows, schedulesFromCsvRows } from "../lib/shuttleCsv";
 import type {
   ShuttleRoute,
   ShuttleSchedule,
@@ -36,7 +34,7 @@ import type {
 } from "../lib/shuttleTypes";
 import { useToast } from "../toast/ToastProvider";
 import { ShuttleHolidayPanel } from "./ShuttleHolidayPanel";
-import { ShuttlePasteImport } from "./ShuttlePasteImport";
+import { ScheduleTypeDeleteModal } from "./ScheduleTypeDeleteModal";
 import {
   ExceptionForm,
   ExceptionTable,
@@ -111,11 +109,11 @@ function toInputTime(value: string) {
   return value ? value.slice(0, 5) : "";
 }
 
-export function ShuttlePage() {
+export function ShuttleScheduleTypesPage() {
   const navigate = useNavigate();
   const { logout } = useAuth();
   const { showToast } = useToast();
-  useDocumentTitle("셔틀 관리");
+  useDocumentTitle("셔틀 일정 유형");
 
   const [banner, setBanner] = useState<BannerState>(null);
   const [routes, setRoutes] = useState<ShuttleRoute[]>([]);
@@ -126,8 +124,6 @@ export function ShuttlePage() {
   const [selectedRouteId, setSelectedRouteId] = useState("");
   const [selectedScheduleType, setSelectedScheduleType] = useState("");
   const [selectedScheduleIds, setSelectedScheduleIds] = useState<number[]>([]);
-  const [csvFile, setCsvFile] = useState<File | null>(null);
-  const [isCsvDragOver, setIsCsvDragOver] = useState(false);
   const [scheduleForm, setScheduleForm] = useState<ScheduleFormState>(createEmptyScheduleForm);
   const [editingScheduleId, setEditingScheduleId] = useState<number | null>(null);
   const [typeForm, setTypeForm] = useState<ScheduleTypeFormState>(EMPTY_TYPE_FORM);
@@ -138,12 +134,12 @@ export function ShuttlePage() {
   const [isSavingSchedule, setIsSavingSchedule] = useState(false);
   const [isSavingType, setIsSavingType] = useState(false);
   const [isSavingException, setIsSavingException] = useState(false);
-  const [isUploadingCsv, setIsUploadingCsv] = useState(false);
+  const [deleteTypeCode, setDeleteTypeCode] = useState<string | null>(null);
   const [isClearingCache, setIsClearingCache] = useState(false);
 
   async function handleUnauthorized() {
     await logout();
-    navigate("/login", { replace: true, state: { from: "/shuttle" } });
+    navigate("/login", { replace: true, state: { from: "/shuttle/schedule-types" } });
   }
 
 
@@ -400,114 +396,6 @@ export function ShuttlePage() {
     }
   }
 
-  function validateCsvFile(file: File) {
-    return file.name.toLowerCase().endsWith(".csv");
-  }
-
-  async function uploadCsvFile(file: File) {
-    if (!validateCsvFile(file)) {
-      setBanner({ tone: "error", message: "CSV 파일만 업로드할 수 있습니다." });
-      return;
-    }
-
-    setCsvFile(file);
-    setIsUploadingCsv(true);
-
-    try {
-      const parsed = schedulesFromCsvRows(parseCsvRows(await file.text()));
-      for (const schedule of parsed.schedules) {
-        await createShuttleSchedule(schedule);
-      }
-      setCsvFile(null);
-      setSelectedRouteId(String(parsed.routeId));
-      setSelectedScheduleType(parsed.scheduleType);
-      setBanner({
-        tone: "success",
-        message: `${parsed.schedules.length}개 시간표를 일괄 등록했습니다.`,
-      });
-      await searchSchedules(parsed.routeId, parsed.scheduleType);
-    } catch (error) {
-      await handleError(error, "CSV 처리에 실패했습니다.");
-    } finally {
-      setIsUploadingCsv(false);
-    }
-  }
-
-  async function handleCsvUpload(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-
-    if (!csvFile) {
-      setBanner({ tone: "error", message: "CSV 파일을 선택하세요." });
-      return;
-    }
-
-    await uploadCsvFile(csvFile);
-    return;
-
-    setIsUploadingCsv(true);
-
-    try {
-      const parsed = schedulesFromCsvRows(parseCsvRows(await csvFile!.text()));
-      for (const schedule of parsed.schedules) {
-        await createShuttleSchedule(schedule);
-      }
-      setCsvFile(null);
-      setSelectedRouteId(String(parsed.routeId));
-      setSelectedScheduleType(parsed.scheduleType);
-      setBanner({
-        tone: "success",
-        message: `${parsed.schedules.length}개의 시간표를 일괄 등록했습니다.`,
-      });
-      await searchSchedules(parsed.routeId, parsed.scheduleType);
-    } catch (error) {
-      await handleError(error, "CSV 처리에 실패했습니다.");
-    } finally {
-      setIsUploadingCsv(false);
-    }
-  }
-
-  async function handleCsvFileChange(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0] ?? null;
-    event.target.value = "";
-
-    if (!file || isUploadingCsv) {
-      return;
-    }
-
-    await uploadCsvFile(file);
-  }
-
-  function handleCsvDragOver(event: DragEvent<HTMLLabelElement>) {
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-    setIsCsvDragOver(true);
-  }
-
-  function handleCsvDragLeave(event: DragEvent<HTMLLabelElement>) {
-    const nextTarget = event.relatedTarget;
-    if (nextTarget instanceof Node && event.currentTarget.contains(nextTarget)) {
-      return;
-    }
-
-    setIsCsvDragOver(false);
-  }
-
-  async function handleCsvDrop(event: DragEvent<HTMLLabelElement>) {
-    event.preventDefault();
-    setIsCsvDragOver(false);
-
-    if (isUploadingCsv) {
-      return;
-    }
-
-    const file = event.dataTransfer.files?.[0];
-    if (!file) {
-      return;
-    }
-
-    await uploadCsvFile(file);
-  }
-
   async function handleTypeSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
@@ -540,21 +428,6 @@ export function ShuttlePage() {
       await handleError(error, "일정 유형 저장에 실패했습니다.");
     } finally {
       setIsSavingType(false);
-    }
-  }
-
-  async function removeScheduleType(scheduleType: string) {
-    if (!window.confirm(`일정 유형 '${scheduleType}'을 삭제하시겠습니까?`)) {
-      return;
-    }
-
-    try {
-      await deleteShuttleScheduleType(scheduleType);
-      setBanner({ tone: "success", message: "일정 유형을 삭제했습니다." });
-      setScheduleTypes(await getShuttleScheduleTypes());
-      resetTypeForm();
-    } catch (error) {
-      await handleError(error, "일정 유형 삭제에 실패했습니다.");
     }
   }
 
@@ -641,8 +514,18 @@ export function ShuttlePage() {
 
   return (
     <AdminShell
-      title="셔틀 시간표 관리"
-      description="시간표, 일정 유형, 일정 예외를 관리합니다."
+      title="셔틀 일정 유형"
+      description="일정 유형과 일정 예외, 공휴일로 날짜마다 어떤 시간표가 나갈지 정합니다."
+      actions={
+        <button
+          type="button"
+          onClick={handleClearCache}
+          className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+          disabled={isClearingCache}
+        >
+          {isClearingCache ? "비우는 중..." : "셔틀 캐시 비우기"}
+        </button>
+      }
       summary={
         <>
           <div className="motion-enter motion-enter-delay-1 grid gap-3 sm:grid-cols-3 xl:max-w-3xl">
@@ -659,88 +542,70 @@ export function ShuttlePage() {
         </AdminPanel>
       ) : (
         <>
-          <div className="grid gap-6 xl:grid-cols-[minmax(0,1.3fr)_360px]">
-            <AdminPanel title="CSV 일괄 등록" description="기존 CSV 형식을 그대로 사용합니다.">
-              <div className="mb-3 space-y-3">
-                <label
-                  className={`flex min-h-36 w-full flex-col items-center justify-center rounded-xl border-2 border-dashed px-5 py-6 text-center transition ${
-                    isCsvDragOver
-                      ? "border-blue-500 bg-blue-50"
-                      : "border-slate-300 bg-slate-50 hover:border-blue-400 hover:bg-blue-50/50"
-                  } ${isUploadingCsv ? "pointer-events-none opacity-70" : ""}`}
-                  onDragOver={handleCsvDragOver}
-                  onDragLeave={handleCsvDragLeave}
-                  onDrop={(event) => void handleCsvDrop(event)}
-                >
-                  <input
-                    type="file"
-                    accept=".csv"
-                    className="hidden"
-                    onChange={(event) => void handleCsvFileChange(event)}
-                    disabled={isUploadingCsv}
-                  />
-                  <div className="text-base font-semibold text-slate-800">
-                    {isUploadingCsv ? "CSV 처리 중..." : "CSV 파일을 여기로 끌어놓기"}
-                  </div>
-                  <div className="mt-1 text-sm text-slate-500">
-                    클릭해서 파일을 선택해도 바로 등록됩니다.
-                  </div>
-                  <div className="mt-3 text-xs text-slate-400">.csv 파일만 업로드 가능</div>
-                </label>
-                <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
-                  {csvFile ? (
-                    <span className="block truncate">선택한 파일: {csvFile.name}</span>
-                  ) : (
-                    <span>선택한 파일 없음</span>
-                  )}
-                </div>
-              </div>
-              <form className="hidden" onSubmit={handleCsvUpload}>
-                <input
-                  type="file"
-                  accept=".csv"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-700"
-                  onChange={(event) => setCsvFile(event.target.files?.[0] ?? null)}
-                />
-                <button
-                  type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:bg-blue-300"
-                  disabled={isUploadingCsv}
-                >
-                  {isUploadingCsv ? "처리 중..." : "업로드 및 처리"}
-                </button>
-              </form>
+          <div className="grid gap-6 xl:grid-cols-2">
+            <AdminPanel title="일정 유형">
+              <ScheduleTypeForm
+                form={typeForm}
+                editingTypeCode={editingTypeCode}
+                onChange={setTypeForm}
+                onReset={resetTypeForm}
+                onSubmit={handleTypeSubmit}
+                isSaving={isSavingType}
+              />
+              <ScheduleTypeTable
+                scheduleTypes={scheduleTypes}
+                onEdit={(scheduleType) => {
+                  setEditingTypeCode(scheduleType.schedule_type);
+                  setTypeForm({
+                    code: scheduleType.schedule_type,
+                    name: scheduleType.schedule_type_name,
+                    is_activate: scheduleType.is_activate,
+                  });
+                }}
+                onDelete={(scheduleType) => setDeleteTypeCode(scheduleType)}
+              />
             </AdminPanel>
-            <AdminPanel title="캐시 관리">
-              <button
-                type="button"
-                onClick={handleClearCache}
-                className="rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
-                disabled={isClearingCache}
-              >
-                {isClearingCache ? "비우는 중..." : "셔틀 캐시 비우기"}
-              </button>
+
+            <AdminPanel title="일정 예외">
+              <ExceptionForm
+                form={exceptionForm}
+                scheduleTypes={scheduleTypes}
+                getScheduleTypeLabel={getScheduleTypeLabel}
+                onChange={setExceptionForm}
+                onReset={resetExceptionForm}
+                onSubmit={handleExceptionSubmit}
+                isSaving={isSavingException}
+              />
+              <ExceptionTable
+                exceptions={exceptions}
+                onEdit={(exception) =>
+                  setExceptionForm({
+                    id: exception.id,
+                    start_date: exception.start_date,
+                    end_date: exception.end_date,
+                    schedule_type: exception.schedule_type,
+                    reason: exception.reason ?? "",
+                    is_activate: exception.is_activate,
+                    include_weekday: exception.include_weekday,
+                    include_weekday_friday: exception.include_weekday_friday,
+                    include_saturday: exception.include_saturday,
+                    include_sunday: exception.include_sunday,
+                    include_holiday: exception.include_holiday,
+                  })
+                }
+                onDelete={(exceptionId) => void removeException(exceptionId)}
+              />
             </AdminPanel>
           </div>
 
           <div className="mt-6">
-            <ShuttlePasteImport
-              routes={routes}
-              scheduleTypes={scheduleTypes}
-              stations={stations}
-              getScheduleTypeLabel={getScheduleTypeLabel}
-              onError={handleError}
-              onNotify={(tone, message) => setBanner({ tone, message })}
-              onImported={async (routeId, scheduleType) => {
-                setSelectedRouteId(String(routeId));
-                setSelectedScheduleType(scheduleType);
-                await searchSchedules(routeId, scheduleType);
-              }}
-            />
+            <ShuttleHolidayPanel refreshKey={exceptions} />
           </div>
-
           <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1.4fr)_minmax(360px,0.9fr)]">
-            <AdminPanel title="시간표 조회">
+            <AdminPanel
+              title="회차 단건 조회"
+              description="표에서 바로 고치는 기능이 생기기 전까지 쓰는 화면입니다. 전체 시간표는 시간표 관리에서 봅니다."
+            >
               <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
                 <select
                   className="rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
@@ -907,67 +772,25 @@ export function ShuttlePage() {
             </AdminPanel>
           </div>
 
-          <div className="mt-6 grid gap-6 xl:grid-cols-2">
-            <AdminPanel title="일정 유형">
-              <ScheduleTypeForm
-                form={typeForm}
-                editingTypeCode={editingTypeCode}
-                onChange={setTypeForm}
-                onReset={resetTypeForm}
-                onSubmit={handleTypeSubmit}
-                isSaving={isSavingType}
-              />
-              <ScheduleTypeTable
-                scheduleTypes={scheduleTypes}
-                onEdit={(scheduleType) => {
-                  setEditingTypeCode(scheduleType.schedule_type);
-                  setTypeForm({
-                    code: scheduleType.schedule_type,
-                    name: scheduleType.schedule_type_name,
-                    is_activate: scheduleType.is_activate,
-                  });
-                }}
-                onDelete={(scheduleType) => void removeScheduleType(scheduleType)}
-              />
-            </AdminPanel>
-
-            <AdminPanel title="일정 예외">
-              <ExceptionForm
-                form={exceptionForm}
-                scheduleTypes={scheduleTypes}
-                getScheduleTypeLabel={getScheduleTypeLabel}
-                onChange={setExceptionForm}
-                onReset={resetExceptionForm}
-                onSubmit={handleExceptionSubmit}
-                isSaving={isSavingException}
-              />
-              <ExceptionTable
-                exceptions={exceptions}
-                onEdit={(exception) =>
-                  setExceptionForm({
-                    id: exception.id,
-                    start_date: exception.start_date,
-                    end_date: exception.end_date,
-                    schedule_type: exception.schedule_type,
-                    reason: exception.reason ?? "",
-                    is_activate: exception.is_activate,
-                    include_weekday: exception.include_weekday,
-                    include_weekday_friday: exception.include_weekday_friday,
-                    include_saturday: exception.include_saturday,
-                    include_sunday: exception.include_sunday,
-                    include_holiday: exception.include_holiday,
-                  })
-                }
-                onDelete={(exceptionId) => void removeException(exceptionId)}
-              />
-            </AdminPanel>
-          </div>
-
-          <div className="mt-6">
-            <ShuttleHolidayPanel refreshKey={exceptions} />
-          </div>
         </>
       )}
+
+      {deleteTypeCode ? (
+        <ScheduleTypeDeleteModal
+          scheduleType={deleteTypeCode}
+          onClose={() => setDeleteTypeCode(null)}
+          onChanged={async () => {
+            resetTypeForm();
+            const [nextTypes, nextExceptions] = await Promise.all([
+              getShuttleScheduleTypes(),
+              getShuttleScheduleExceptions(),
+            ]);
+            setScheduleTypes(nextTypes);
+            setExceptions(nextExceptions);
+          }}
+          onError={handleError}
+        />
+      ) : null}
     </AdminShell>
   );
 }

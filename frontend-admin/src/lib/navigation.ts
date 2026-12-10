@@ -11,7 +11,7 @@ export const navGroups = [
     label: "셔틀",
     items: [
       { path: "/shuttle", label: "시간표 관리" },
-      { path: "/shuttle/timetable", label: "전체 시간표" },
+      { path: "/shuttle/schedule-types", label: "일정 유형" },
       { path: "/shuttle-stations", label: "정류장" },
       { path: "/shuttle-delays", label: "지연 제보" },
     ],

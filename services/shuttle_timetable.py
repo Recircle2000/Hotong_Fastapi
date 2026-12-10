@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from models.schedule_types import ScheduleType
 from models.shuttle import Schedule, ScheduleStop
+from services.shuttle_timetable_admin import is_base_schedule_type
 
 
 def format_timetable_time(value: time | None) -> str:
@@ -119,6 +120,7 @@ def build_admin_shuttle_timetable(db: Session) -> list[dict[str, Any]]:
                     metadata.schedule_type_name if metadata else schedule_type_code
                 ),
                 "is_active": metadata.is_activate if metadata else True,
+                "is_base_type": is_base_schedule_type(schedule_type_code),
                 "routes": route_tables,
                 "route_count": len(route_tables),
                 "schedule_count": sum(

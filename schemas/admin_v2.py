@@ -304,6 +304,7 @@ class AdminShuttleTimetableSection(BaseModel):
     schedule_type: str
     schedule_type_name: str
     is_active: bool
+    is_base_type: bool = False
     routes: list[AdminShuttleTimetableRoute]
     route_count: int
     schedule_count: int
