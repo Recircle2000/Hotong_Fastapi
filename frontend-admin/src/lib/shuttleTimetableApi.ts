@@ -75,3 +75,53 @@ export function saveShuttleRouteTimetable(
     { method: "PUT", body: payload },
   );
 }
+
+export type ScheduleTypeSummary = {
+  schedule_type: string;
+  schedule_type_name: string;
+  is_active: boolean;
+  is_base_type: boolean;
+  schedule_count: number;
+  route_count: number;
+  exception_count: number;
+};
+
+export function getScheduleTypeSummaries() {
+  return apiRequest<ScheduleTypeSummary[]>("/shuttle-schedule-types");
+}
+
+export type ScheduleTypeCopyPayload = {
+  target_schedule_type: string;
+  target_schedule_type_name?: string;
+  target_is_active?: boolean;
+};
+
+export type ScheduleTypeCopyResult = {
+  source_schedule_type: string;
+  target_schedule_type: string;
+  created_type: boolean;
+  copied_schedule_count: number;
+};
+
+export function copyScheduleType(sourceScheduleType: string, payload: ScheduleTypeCopyPayload) {
+  return apiRequest<ScheduleTypeCopyResult>(
+    `/shuttle-schedule-types/${encodeURIComponent(sourceScheduleType)}/copy`,
+    { method: "POST", body: payload },
+  );
+}
+
+export type ScheduleCalendarDay = {
+  date: string;
+  is_holiday: boolean;
+  schedule_type: string | null;
+  schedule_type_name: string | null;
+  is_base_type: boolean;
+  has_timetable: boolean;
+  problem: string | null;
+};
+
+export function getScheduleCalendar(start: string, days: number) {
+  return apiRequest<ScheduleCalendarDay[]>(
+    `/shuttle-schedule-calendar?${new URLSearchParams({ start, days: String(days) })}`,
+  );
+}

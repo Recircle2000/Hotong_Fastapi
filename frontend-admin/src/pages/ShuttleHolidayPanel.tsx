@@ -33,8 +33,15 @@ function formatDate(value: string) {
  * 여기서는 학교 재량 휴일을 더하거나 특정 공휴일을 끌 수 있다.
  * '적용 일정' 열로 예외 일정과 겹친 결과(예: 방학 중 공휴일 → 미운행)를 바로 확인한다.
  * refreshKey가 바뀌면(예외 일정 저장 등) 적용 일정을 다시 읽는다.
+ * 공휴일을 바꾸면 onChanged로 알려 날짜별 적용 유형 같은 다른 패널도 다시 읽게 한다.
  */
-export function ShuttleHolidayPanel({ refreshKey }: { refreshKey: unknown }) {
+export function ShuttleHolidayPanel({
+  refreshKey,
+  onChanged,
+}: {
+  refreshKey: unknown;
+  onChanged?: () => void;
+}) {
   const { showToast } = useToast();
   const [year, setYear] = useState(currentKstYear);
   const [holidays, setHolidays] = useState<AdminHoliday[]>([]);
@@ -63,6 +70,7 @@ export function ShuttleHolidayPanel({ refreshKey }: { refreshKey: unknown }) {
     try {
       const result = await syncAdminHolidays(year);
       showToast(`${year}년 동기화: 추가 ${result.added} · 변경 ${result.updated} · 삭제 ${result.removed}`, "success");
+      onChanged?.();
       await load();
     } catch (reason) {
       showToast(errorMessage(reason, "공휴일을 받아 오지 못했습니다."), "error");
@@ -80,6 +88,7 @@ export function ShuttleHolidayPanel({ refreshKey }: { refreshKey: unknown }) {
     try {
       await createAdminHoliday(newDate, newName.trim());
       showToast("공휴일을 추가했습니다.", "success");
+      onChanged?.();
       setNewDate("");
       setNewName("");
       if (Number(newDate.slice(0, 4)) === year) await load();
@@ -92,6 +101,7 @@ export function ShuttleHolidayPanel({ refreshKey }: { refreshKey: unknown }) {
   async function toggle(holiday: AdminHoliday) {
     try {
       await setAdminHolidayActive(holiday.id, !holiday.is_active);
+      onChanged?.();
       await load();
     } catch (reason) {
       showToast(errorMessage(reason, "공휴일을 바꾸지 못했습니다."), "error");
@@ -102,6 +112,7 @@ export function ShuttleHolidayPanel({ refreshKey }: { refreshKey: unknown }) {
     if (!window.confirm(`${formatDate(holiday.date)} ${holiday.name}을(를) 삭제할까요?`)) return;
     try {
       await deleteAdminHoliday(holiday.id);
+      onChanged?.();
       await load();
     } catch (reason) {
       showToast(errorMessage(reason, "공휴일을 삭제하지 못했습니다."), "error");

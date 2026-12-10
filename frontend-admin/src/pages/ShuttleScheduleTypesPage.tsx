@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthProvider";
@@ -23,6 +23,9 @@ import type {
 } from "../lib/shuttleTypes";
 import { useToast } from "../toast/ToastProvider";
 import { ShuttleHolidayPanel } from "./ShuttleHolidayPanel";
+import { getScheduleTypeSummaries, type ScheduleTypeSummary } from "../lib/shuttleTimetableApi";
+import { ScheduleCalendarPanel } from "./ScheduleCalendarPanel";
+import { ScheduleTypeCopyModal } from "./ScheduleTypeCopyModal";
 import { ScheduleTypeDeleteModal } from "./ScheduleTypeDeleteModal";
 import {
   ExceptionForm,
@@ -75,6 +78,10 @@ export function ShuttleScheduleTypesPage() {
   const [isSavingType, setIsSavingType] = useState(false);
   const [isSavingException, setIsSavingException] = useState(false);
   const [deleteTypeCode, setDeleteTypeCode] = useState<string | null>(null);
+  const [summaries, setSummaries] = useState<ScheduleTypeSummary[]>([]);
+  const [copySource, setCopySource] = useState<ScheduleTypeSummary | null>(null);
+  // 공휴일처럼 이 화면 state 밖에서 바뀐 것을 날짜별 적용 유형에 알리는 신호
+  const [calendarVersion, setCalendarVersion] = useState(0);
   const [isClearingCache, setIsClearingCache] = useState(false);
 
   async function handleUnauthorized() {
@@ -114,6 +121,35 @@ export function ShuttleScheduleTypesPage() {
     setBanner(null);
   }, [banner, showToast]);
 
+  const summaryMap = useMemo(
+    () => new Map(summaries.map((summary) => [summary.schedule_type, summary])),
+    [summaries],
+  );
+
+  // 부모가 다시 그려질 때마다 달력을 새로 읽지 않도록 바뀐 값이 있을 때만 새 키를 만든다.
+  const calendarRefreshKey = useMemo(
+    () => [scheduleTypes, exceptions, summaries, calendarVersion],
+    [scheduleTypes, exceptions, summaries, calendarVersion],
+  );
+
+  async function refreshSummaries() {
+    try {
+      setSummaries(await getScheduleTypeSummaries());
+    } catch (error) {
+      await handleError(error, "유형별 시간표 수를 불러오지 못했습니다.");
+    }
+  }
+
+  async function refreshTypesAndExceptions() {
+    const [nextTypes, nextExceptions] = await Promise.all([
+      getShuttleScheduleTypes(),
+      getShuttleScheduleExceptions(),
+    ]);
+    setScheduleTypes(nextTypes);
+    setExceptions(nextExceptions);
+    await refreshSummaries();
+  }
+
   async function loadReferences() {
     setIsBootstrapping(true);
     try {
@@ -132,6 +168,7 @@ export function ShuttleScheduleTypesPage() {
 
   useEffect(() => {
     void loadReferences();
+    void refreshSummaries();
   }, []);
 
   function getScheduleTypeLabel(code: string) {
@@ -177,6 +214,7 @@ export function ShuttleScheduleTypesPage() {
 
       resetTypeForm();
       setScheduleTypes(await getShuttleScheduleTypes());
+      await refreshSummaries();
     } catch (error) {
       await handleError(error, "일정 유형 저장에 실패했습니다.");
     } finally {
@@ -222,6 +260,7 @@ export function ShuttleScheduleTypesPage() {
 
       resetExceptionForm();
       setExceptions(await getShuttleScheduleExceptions());
+      await refreshSummaries();
     } catch (error) {
       await handleError(error, "일정 예외 저장에 실패했습니다.");
     } finally {
@@ -239,6 +278,7 @@ export function ShuttleScheduleTypesPage() {
       setBanner({ tone: "success", message: "일정 예외를 삭제했습니다." });
       setExceptions(await getShuttleScheduleExceptions());
       resetExceptionForm();
+      await refreshSummaries();
     } catch (error) {
       await handleError(error, "일정 예외 삭제에 실패했습니다.");
     }
@@ -306,6 +346,8 @@ export function ShuttleScheduleTypesPage() {
               />
               <ScheduleTypeTable
                 scheduleTypes={scheduleTypes}
+                summaries={summaryMap}
+                onCopy={setCopySource}
                 onEdit={(scheduleType) => {
                   setEditingTypeCode(scheduleType.schedule_type);
                   setTypeForm({
@@ -351,10 +393,27 @@ export function ShuttleScheduleTypesPage() {
           </div>
 
           <div className="mt-6">
-            <ShuttleHolidayPanel refreshKey={exceptions} />
+            <ScheduleCalendarPanel refreshKey={calendarRefreshKey} />
+          </div>
+
+          <div className="mt-6">
+            <ShuttleHolidayPanel
+              refreshKey={exceptions}
+              onChanged={() => setCalendarVersion((version) => version + 1)}
+            />
           </div>
         </>
       )}
+
+      {copySource ? (
+        <ScheduleTypeCopyModal
+          source={copySource}
+          summaries={summaries}
+          onClose={() => setCopySource(null)}
+          onCopied={refreshTypesAndExceptions}
+          onError={handleError}
+        />
+      ) : null}
 
       {deleteTypeCode ? (
         <ScheduleTypeDeleteModal
@@ -362,12 +421,7 @@ export function ShuttleScheduleTypesPage() {
           onClose={() => setDeleteTypeCode(null)}
           onChanged={async () => {
             resetTypeForm();
-            const [nextTypes, nextExceptions] = await Promise.all([
-              getShuttleScheduleTypes(),
-              getShuttleScheduleExceptions(),
-            ]);
-            setScheduleTypes(nextTypes);
-            setExceptions(nextExceptions);
+            await refreshTypesAndExceptions();
           }}
           onError={handleError}
         />

@@ -4,11 +4,12 @@
 """
 
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Sequence
 from zoneinfo import ZoneInfo
 
-from sqlalchemy.orm import Session
+from sqlalchemy import distinct, func
+from sqlalchemy.orm import Session, selectinload
 
 from models.schedule_types import ScheduleException, ScheduleType
 from models.shuttle import Schedule, ScheduleStop, ShuttleRoute, ShuttleStation
@@ -412,3 +413,161 @@ def save_route_timetable(
         "deleted_count": len(delete_ids),
         "unchanged_count": unchanged,
     }
+
+
+def list_schedule_type_summaries(db: Session) -> list[dict]:
+    """일정 유형 화면 목록. 유형마다 회차·노선·예외 수를 붙인다."""
+    schedule_counts = {
+        code: (schedule_count, route_count)
+        for code, schedule_count, route_count in db.query(
+            Schedule.schedule_type,
+            func.count(Schedule.id),
+            func.count(distinct(Schedule.route_id)),
+        ).group_by(Schedule.schedule_type)
+    }
+    exception_counts = dict(
+        db.query(ScheduleException.schedule_type, func.count(ScheduleException.id)).group_by(
+            ScheduleException.schedule_type
+        )
+    )
+    summaries = []
+    for record in db.query(ScheduleType).order_by(ScheduleType.id):
+        schedule_count, route_count = schedule_counts.get(record.schedule_type, (0, 0))
+        summaries.append(
+            {
+                "schedule_type": record.schedule_type,
+                "schedule_type_name": record.schedule_type_name,
+                "is_active": bool(record.is_activate),
+                "is_base_type": is_base_schedule_type(record.schedule_type),
+                "schedule_count": schedule_count,
+                "route_count": route_count,
+                "exception_count": exception_counts.get(record.schedule_type, 0),
+            }
+        )
+    return summaries
+
+
+def copy_schedule_type_timetable(
+    db: Session,
+    source_type: str,
+    target_type: str,
+    target_name: str | None = None,
+    target_is_active: bool = True,
+) -> dict:
+    """한 유형의 시간표 전체를 다른 유형으로 복사한다.
+
+    새 학기·방학 시간표를 기존 시간표에서 시작해 일부만 고치는 용도다.
+    대상 유형이 없으면 만들고, 이미 회차가 있으면 섞이지 않도록 막는다.
+    """
+    if source_type == target_type:
+        raise TimetableAdminError(400, "SAME_TYPE", "복사할 유형과 대상 유형이 같습니다.")
+
+    source_schedules = (
+        db.query(Schedule)
+        .options(selectinload(Schedule.stops))
+        .filter(Schedule.schedule_type == source_type)
+        .order_by(Schedule.route_id, Schedule.start_time, Schedule.id)
+        .all()
+    )
+    if not source_schedules:
+        raise TimetableAdminError(404, "TIMETABLE_EMPTY", "복사할 시간표가 없습니다.")
+
+    target = db.query(ScheduleType).filter(ScheduleType.schedule_type == target_type).first()
+    created_type = target is None
+    if target is None:
+        name = (target_name or "").strip()
+        if not name:
+            raise TimetableAdminError(400, "TARGET_NAME_REQUIRED", "새 유형의 이름을 입력하세요.")
+        if db.query(ScheduleType.id).filter(ScheduleType.schedule_type_name == name).first():
+            raise TimetableAdminError(409, "DUPLICATE_TYPE_NAME", f"'{name}' 이름의 유형이 이미 있습니다.")
+    else:
+        existing = db.query(Schedule.id).filter(Schedule.schedule_type == target_type).count()
+        if existing:
+            raise TimetableAdminError(
+                409,
+                "TARGET_NOT_EMPTY",
+                f"'{target.schedule_type_name}' 유형에 이미 회차 {existing}개가 있습니다. 먼저 시간표를 비우세요.",
+            )
+
+    try:
+        if created_type:
+            db.add(
+                ScheduleType(
+                    schedule_type=target_type,
+                    schedule_type_name=name,
+                    is_activate=target_is_active,
+                )
+            )
+        for source in source_schedules:
+            copy = Schedule(
+                route_id=source.route_id,
+                schedule_type=target_type,
+                start_time=source.start_time,
+                end_time=source.end_time,
+            )
+            db.add(copy)
+            db.flush()
+            for stop in source.stops:
+                db.add(
+                    ScheduleStop(
+                        schedule_id=copy.id,
+                        station_id=stop.station_id,
+                        arrival_time=stop.arrival_time,
+                        stop_order=stop.stop_order,
+                    )
+                )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    invalidate_timetable_caches(schedule_types_changed=created_type)
+    return {
+        "source_schedule_type": source_type,
+        "target_schedule_type": target_type,
+        "created_type": created_type,
+        "copied_schedule_count": len(source_schedules),
+    }
+
+
+def build_schedule_type_calendar(db: Session, start: date, days: int) -> list[dict]:
+    """날짜마다 앱에 어떤 유형 시간표가 나가는지 미리 본다.
+
+    앱과 같은 resolve_schedule_type을 쓴다. 적용 유형에 회차가 없거나 유형이 꺼져 있으면
+    그날 앱 시간표가 비므로 따로 표시한다.
+    """
+    from fastapi import HTTPException
+
+    from routers.shuttle import resolve_schedule_type
+    from services.holiday import is_holiday
+
+    types_with_timetable = {
+        code for (code,) in db.query(Schedule.schedule_type).distinct()
+    }
+    calendar = []
+    for offset in range(days):
+        day = start + timedelta(days=offset)
+        entry = {
+            "date": day,
+            "is_holiday": is_holiday(db, day),
+            "schedule_type": None,
+            "schedule_type_name": None,
+            "is_base_type": False,
+            "has_timetable": False,
+            "problem": None,
+        }
+        try:
+            code, name = resolve_schedule_type(db, day)
+        except HTTPException:
+            entry["problem"] = "적용할 유형이 비활성화되어 앱에 시간표가 나가지 않습니다."
+        else:
+            entry.update(
+                schedule_type=code,
+                schedule_type_name=name,
+                is_base_type=is_base_schedule_type(code),
+                has_timetable=code in types_with_timetable,
+            )
+            if not entry["has_timetable"]:
+                entry["problem"] = f"'{name}' 유형에 회차가 없어 앱 시간표가 비어 있습니다."
+        calendar.append(entry)
+    return calendar

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthProvider";
 import { AdminPanel } from "../components/AdminPanel";
@@ -44,6 +44,8 @@ export function ShuttleTimetablePage() {
   const navigate = useNavigate();
   const { logout } = useAuth();
   const { showToast } = useToast();
+  const [searchParams] = useSearchParams();
+  const focusType = searchParams.get("type");
   useDocumentTitle("셔틀 시간표 관리");
 
   const [sections, setSections] = useState<ShuttleTimetableSection[]>([]);
@@ -103,6 +105,17 @@ export function ShuttleTimetablePage() {
   useEffect(() => {
     void loadTimetable();
   }, [loadTimetable]);
+
+  // 일정 유형 화면에서 "/shuttle?type=코드"로 넘어오면 그 유형 표로 내려간다.
+  useEffect(() => {
+    if (isLoading || !focusType) return;
+    const target = sections.find((section) => section.schedule_type === focusType);
+    if (target) {
+      window.setTimeout(() => {
+        document.getElementById(target.anchor_id)?.scrollIntoView({ behavior: "smooth" });
+      }, 50);
+    }
+  }, [isLoading, focusType]);
 
   async function loadReferences() {
     try {
