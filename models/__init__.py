@@ -9,6 +9,7 @@ from .shuttle import ShuttleStation, ShuttleRoute, ShuttleStationRoute
 from .notice import Notice
 from .emergency_notice import EmergencyNotice
 from .schedule_types import ScheduleType, ScheduleException
+from .holiday import Holiday
 from .subway_schedule import SubwaySchedule
 from .taxi import TaxiLocation, TaxiMessage, TaxiParty, TaxiPartyMember
 from .app_setting import AppSetting

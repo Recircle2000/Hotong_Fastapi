@@ -35,6 +35,7 @@ import type {
   ShuttleStation,
 } from "../lib/shuttleTypes";
 import { useToast } from "../toast/ToastProvider";
+import { ShuttleHolidayPanel } from "./ShuttleHolidayPanel";
 import { ShuttlePasteImport } from "./ShuttlePasteImport";
 import {
   ExceptionForm,
@@ -960,6 +961,10 @@ export function ShuttlePage() {
                 onDelete={(exceptionId) => void removeException(exceptionId)}
               />
             </AdminPanel>
+          </div>
+
+          <div className="mt-6">
+            <ShuttleHolidayPanel refreshKey={exceptions} />
           </div>
         </>
       )}

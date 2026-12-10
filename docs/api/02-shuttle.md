@@ -123,11 +123,11 @@ flowchart TD
     C -- 있음 --> R[캐시 값 반환]
     C -- 없음 --> W[요일로 기본 유형 결정]
     W --> W1["월~목 → Weekday<br/>금 → Weekday_friday<br/>토 → Saturday<br/>일 → Holiday"]
-    W1 --> H{공휴일인가?<br/>holidayskr.is_holiday}
+    W1 --> H{공휴일인가?<br/>holidays 테이블, is_active = true}
     H -- 예 --> H1[기본 유형 = Holiday]
     H -- 아니오 --> E
     H1 --> E[해당 날짜를 포함하는 활성 예외 조회<br/>schedule_exceptions ⨝ schedule_types<br/>둘 다 is_activate = true]
-    E --> F{예외의 요일 플래그가<br/>오늘에 해당하는가?}
+    E --> F{기간이 짧은 예외부터<br/>요일 플래그가 오늘에 해당하는가?}
     F -- 예 --> X[예외의 schedule_type 채택]
     F -- 아니오/예외 없음 --> B[기본 유형 채택]
     B --> A{schedule_types 에<br/>해당 유형이 활성인가?}
@@ -141,14 +141,16 @@ flowchart TD
 | 순서 | 조건 | 확인하는 플래그 |
 |---|---|---|
 | 1 | 토요일 | `include_saturday` |
-| 2 | 금요일 | `include_weekday_friday` |
-| 3 | 일요일 | `include_sunday` |
-| 4 | 기본 유형이 `Holiday` (= 월~목에 낀 공휴일) | `include_holiday` |
+| 2 | 일요일 | `include_sunday` |
+| 3 | 월~금 공휴일 | `include_holiday` |
+| 4 | 금요일 | `include_weekday_friday` |
 | 5 | 그 외 (월~목 평일) | `include_weekday` |
 
-요일 검사가 공휴일 검사보다 먼저이므로, **금요일이 공휴일이면 `include_weekday_friday`**, **토요일이 공휴일이면 `include_saturday`** 를 본다. `include_holiday` 는 월~목 공휴일에만 적용된다.
+**월~금 공휴일은 요일 칸이 아니라 `include_holiday`** 를 본다. 예전에는 금요일 공휴일이 `include_weekday_friday` 를 봐서, 방학 예외(평일·금요일 운행)가 걸린 성탄절에 방학 시간표가 나왔다. 토·일은 공휴일이어도 그 요일 칸을 본다.
 
-같은 날짜에 걸리는 예외가 여러 개면 조회된 순서에서 처음 플래그가 맞는 것을 쓴다(정렬 기준 없음).
+같은 날짜에 걸리는 예외가 여러 개면 **기간(`end_date - start_date`)이 짧은 것부터, 같으면 `id` 가 큰(나중에 만든) 것부터** 보고, 처음 플래그가 맞는 것을 쓴다. 방학 같은 긴 예외 위에 하루짜리 예외를 얹으면 그날은 하루짜리가 적용된다.
+
+**공휴일 데이터**: `holidays` 테이블([services/holiday.py](../../services/holiday.py)). 앱이 켜지면 날짜별 일정 캐시를 한 번 비우고, 30초 뒤부터 하루에 한 번 한국천문연구원 특일정보 API(`getRestDeInfo`, `API_KEY` 사용)로 올해와 다음 해를 받아 `source = 'kasi'` 행을 맞춘다. 대체·임시공휴일은 관보 공포 뒤에야 API에 올라오므로 매일 다시 받는다. API가 실패하면 기존 행으로 계속 판단한다. 관리자는 `source = 'manual'` 행을 넣거나 아무 행이나 끌 수 있고(`is_active = false`), 동기화는 이 둘을 건드리지 않는다. 관리 API는 [07-admin-v2.md](07-admin-v2.md#공휴일) 참고. `HOLIDAY_SYNC_ENABLED=false` 면 동기화를 돌리지 않는다. 연도별 공휴일 날짜는 Redis `holidays:v1:{연도}` 에 24시간 캐시한다.
 
 **스키마 누락 대비**: `schedule_exceptions` 테이블이나 `include_weekday_friday` 컬럼이 없으면 경고 로그만 남기고 예외 없이 진행한다. `schedule_types` 테이블이 없으면 `503 schedule_types schema is missing. Run \`alembic upgrade head\`.`
 
@@ -571,7 +573,7 @@ sequenceDiagram
 | `include_weekday_friday` | boolean | 금요일에 적용 |
 | `include_saturday` | boolean | 토요일에 적용 |
 | `include_sunday` | boolean | 일요일에 적용 |
-| `include_holiday` | boolean | 월~목 공휴일에 적용 |
+| `include_holiday` | boolean | 월~금 공휴일에 적용 |
 
 결과가 없으면 `[]`.
 
