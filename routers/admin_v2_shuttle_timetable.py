@@ -1,3 +1,5 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
@@ -5,6 +7,10 @@ from database import get_db
 from models import User
 from routers.admin_v2 import get_admin_api_user
 from schemas.shuttle_timetable_admin import (
+    AdminScheduleCalendarDay,
+    AdminScheduleTypeCopyRequest,
+    AdminScheduleTypeCopyResponse,
+    AdminScheduleTypeSummary,
     AdminScheduleTypeDeletePreview,
     AdminScheduleTypeDeleteResponse,
     AdminTimetableClearResponse,
@@ -14,7 +20,11 @@ from schemas.shuttle_timetable_admin import (
 from services.shuttle_timetable_admin import (
     TimetableAdminError,
     TimetableRowInput,
+    build_schedule_type_calendar,
     build_schedule_type_delete_preview,
+    copy_schedule_type_timetable,
+    kst_today,
+    list_schedule_type_summaries,
     clear_schedule_type_timetable,
     delete_schedule_type_completely,
     save_route_timetable,
@@ -110,3 +120,50 @@ def delete_admin_schedule_type(
         return delete_schedule_type_completely(db, schedule_type)
     except TimetableAdminError as exc:
         _raise(exc)
+
+
+@router.get("/shuttle-schedule-types", response_model=list[AdminScheduleTypeSummary])
+def list_admin_schedule_types(
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    """일정 유형 목록과 유형별 회차·노선·예외 수."""
+    del current_admin
+    return list_schedule_type_summaries(db)
+
+
+@router.post(
+    "/shuttle-schedule-types/{schedule_type}/copy",
+    response_model=AdminScheduleTypeCopyResponse,
+    status_code=201,
+)
+def copy_admin_schedule_type(
+    schedule_type: str,
+    payload: AdminScheduleTypeCopyRequest,
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    """유형의 시간표 전체를 다른 유형(없으면 새로 만듦)으로 복사한다."""
+    del current_admin
+    try:
+        return copy_schedule_type_timetable(
+            db,
+            schedule_type,
+            payload.target_schedule_type,
+            target_name=payload.target_schedule_type_name,
+            target_is_active=payload.target_is_active,
+        )
+    except TimetableAdminError as exc:
+        _raise(exc)
+
+
+@router.get("/shuttle-schedule-calendar", response_model=list[AdminScheduleCalendarDay])
+def get_admin_schedule_calendar(
+    start: date | None = Query(default=None, description="기본값은 오늘(KST)"),
+    days: int = Query(default=28, ge=1, le=62),
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    """날짜마다 앱에 나가는 일정 유형. 시간표가 비는 날을 미리 찾는 용도다."""
+    del current_admin
+    return build_schedule_type_calendar(db, start or kst_today(), days)

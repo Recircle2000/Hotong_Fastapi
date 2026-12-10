@@ -1,9 +1,11 @@
 import type { FormEvent } from "react";
+import { Link } from "react-router-dom";
 
 import type {
   ShuttleScheduleException,
   ShuttleScheduleType,
 } from "../lib/shuttleTypes";
+import type { ScheduleTypeSummary } from "../lib/shuttleTimetableApi";
 
 export type ScheduleTypeFormState = {
   code: string;
@@ -137,10 +139,15 @@ export function ScheduleTypeForm({
 
 export function ScheduleTypeTable({
   scheduleTypes,
+  summaries,
+  onCopy,
   onDelete,
   onEdit,
 }: {
   scheduleTypes: ShuttleScheduleType[];
+  /** 유형별 회차 수. 불러오기 전이면 비어 있다. */
+  summaries: Map<string, ScheduleTypeSummary>;
+  onCopy: (summary: ScheduleTypeSummary) => void;
   onDelete: (scheduleType: string) => void;
   onEdit: (scheduleType: ShuttleScheduleType) => void;
 }) {
@@ -151,6 +158,7 @@ export function ScheduleTypeTable({
           <tr>
             <th className="px-4 py-3 font-medium">코드</th>
             <th className="px-4 py-3 font-medium">이름</th>
+            <th className="px-4 py-3 font-medium">시간표</th>
             <th className="px-4 py-3 font-medium">상태</th>
             <th className="px-4 py-3 font-medium">관리</th>
           </tr>
@@ -158,17 +166,43 @@ export function ScheduleTypeTable({
         <tbody>
           {scheduleTypes.length === 0 ? (
             <tr>
-              <td className="px-4 py-8 text-center text-slate-500" colSpan={4}>
+              <td className="px-4 py-8 text-center text-slate-500" colSpan={5}>
                 일정 유형이 없습니다.
               </td>
             </tr>
           ) : (
-            scheduleTypes.map((scheduleType) => (
+            scheduleTypes.map((scheduleType) => {
+              const summary = summaries.get(scheduleType.schedule_type);
+              return (
               <tr key={scheduleType.schedule_type} className="border-t border-slate-200">
                 <td className="px-4 py-3 font-mono text-xs text-slate-600">
                   {scheduleType.schedule_type}
                 </td>
-                <td className="px-4 py-3">{scheduleType.schedule_type_name}</td>
+                <td className="px-4 py-3">
+                  {scheduleType.schedule_type_name}
+                  {summary?.is_base_type ? (
+                    <span
+                      className="ml-2 rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-xs text-slate-600"
+                      title="요일·공휴일에 기본으로 쓰는 유형이라 삭제할 수 없습니다."
+                    >
+                      기본
+                    </span>
+                  ) : null}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3 text-xs">
+                  {!summary ? (
+                    <span className="text-slate-400">…</span>
+                  ) : summary.schedule_count > 0 ? (
+                    <Link
+                      to={`/shuttle?type=${encodeURIComponent(scheduleType.schedule_type)}`}
+                      className="font-medium text-blue-700 hover:underline"
+                    >
+                      {summary.schedule_count}회 · 노선 {summary.route_count}
+                    </Link>
+                  ) : (
+                    <span className="text-slate-400">없음</span>
+                  )}
+                </td>
                 <td className="px-4 py-3">
                   <span
                     className={`inline-flex rounded-full px-3 py-1 text-xs font-medium ${
@@ -191,6 +225,15 @@ export function ScheduleTypeTable({
                     </button>
                     <button
                       type="button"
+                      onClick={() => summary && onCopy(summary)}
+                      disabled={!summary || summary.schedule_count === 0}
+                      title={summary?.schedule_count === 0 ? "복사할 시간표가 없습니다." : "이 유형 시간표를 다른 유형으로 복사"}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      복제
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => onDelete(scheduleType.schedule_type)}
                       className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 transition hover:bg-rose-100"
                     >
@@ -199,7 +242,8 @@ export function ScheduleTypeTable({
                   </div>
                 </td>
               </tr>
-            ))
+              );
+            })
           )}
         </tbody>
       </table>

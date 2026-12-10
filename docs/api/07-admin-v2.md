@@ -62,6 +62,9 @@ SPA의 `apiRequest` 는 `detail` 이 문자열이면 그대로, 객체면 `messa
 | | GET | [`/shuttle-timetable`](#get-apiadmin-v2shuttle-timetable) |
 | | PUT | [`/shuttle-timetable/{schedule_type}/routes/{route_id}`](#put-apiadmin-v2shuttle-timetableschedule_typeroutesroute_id) |
 | | DELETE | [`/shuttle-timetable/{schedule_type}`](#delete-apiadmin-v2shuttle-timetableschedule_type) |
+| | GET | [`/shuttle-schedule-types`](#get-apiadmin-v2shuttle-schedule-types) |
+| | POST | [`/shuttle-schedule-types/{schedule_type}/copy`](#post-apiadmin-v2shuttle-schedule-typesschedule_typecopy) |
+| | GET | [`/shuttle-schedule-calendar`](#get-apiadmin-v2shuttle-schedule-calendar) |
 | | GET | [`/shuttle-schedule-types/{schedule_type}/delete-preview`](#get-apiadmin-v2shuttle-schedule-typesschedule_typedelete-preview) |
 | | DELETE | [`/shuttle-schedule-types/{schedule_type}`](#delete-apiadmin-v2shuttle-schedule-typesschedule_type) |
 | 앱 설정 | GET | [`/app-settings`](#get-apiadmin-v2app-settings) |
@@ -556,6 +559,44 @@ CSV 일괄 등록도 같은 방식이다. 시간표 관리 화면의 [CSV 내보
 | 상태 | `detail.code` | 경우 |
 |---|---|---|
 | 404 | `TIMETABLE_EMPTY` | 지울 회차가 없음 |
+
+## GET /api/admin-v2/shuttle-schedule-types
+
+일정 유형 화면 목록. 유형마다 시간표 규모를 붙여 준다. 유형 생성·수정은 [`/shuttle/admin/schedule-types`](02-shuttle.md#관리-api)를 쓴다.
+
+**응답 200**: `[{ schedule_type, schedule_type_name, is_active, is_base_type, schedule_count, route_count, exception_count }]` (`schedule_types.id` 순)
+
+## POST /api/admin-v2/shuttle-schedule-types/{schedule_type}/copy
+
+유형의 시간표(회차·정류장 시각) 전체를 다른 유형으로 복사한다. 새 학기·방학 시간표를 기존 것에서 시작해 [표 편집]으로 일부만 고치는 용도다. **일정 예외는 복사하지 않는다.**
+
+```json
+{ "target_schedule_type": "Spring2027", "target_schedule_type_name": "2027 1학기", "target_is_active": false }
+```
+
+- 대상 유형이 없으면 만든다(이름 필수). 코드는 `schedules.schedule_type` 컬럼 길이에 맞춰 영문·숫자·`_`·`-` 20자 이내.
+- 대상 유형이 이미 있으면 회차가 하나도 없어야 한다(섞이지 않게).
+
+**응답 201**: `{ "source_schedule_type": "Weekday", "target_schedule_type": "Spring2027", "created_type": true, "copied_schedule_count": 42 }`
+
+| 상태 | `detail.code` | 경우 |
+|---|---|---|
+| 400 | `SAME_TYPE` | 원본과 대상이 같음 |
+| 400 | `TARGET_NAME_REQUIRED` | 새 유형인데 이름이 없음 |
+| 404 | `TIMETABLE_EMPTY` | 원본에 회차가 없음 |
+| 409 | `TARGET_NOT_EMPTY` | 대상 유형에 이미 회차가 있음 |
+| 409 | `DUPLICATE_SCHEDULE_TYPE` | 같은 코드·이름의 유형이 동시에 만들어져 DB 유니크 제약에 걸림 |
+| 409 | `DUPLICATE_TYPE_NAME` | 같은 이름의 유형이 이미 있음 |
+| 422 | | 코드 형식 오류 |
+
+## GET /api/admin-v2/shuttle-schedule-calendar?start={YYYY-MM-DD}&days={1~62}
+
+날짜마다 앱에 나가는 일정 유형. 앱과 같은 `resolve_schedule_type` 을 돌리므로 예외·공휴일을 고친 뒤 결과를 바로 확인할 수 있다. `start` 기본값은 오늘(KST), `days` 기본값 28.
+
+**응답 200**: `[{ date, is_holiday, schedule_type, schedule_type_name, is_base_type, has_timetable, problem }]`
+
+- `has_timetable`: 적용 유형에 회차가 있는지.
+- `problem`: 그날 앱 시간표가 비는 이유. 적용 유형에 회차가 없거나, 적용할 유형이 꺼져 있으면(이때 `schedule_type` 은 null) 채워진다. 정상이면 null.
 
 ## GET /api/admin-v2/shuttle-schedule-types/{schedule_type}/delete-preview
 

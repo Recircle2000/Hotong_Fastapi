@@ -1,4 +1,4 @@
-from datetime import time
+from datetime import date, time
 
 from pydantic import BaseModel, Field
 
@@ -55,3 +55,40 @@ class AdminTimetableSaveResponse(BaseModel):
     updated_count: int
     deleted_count: int
     unchanged_count: int
+
+
+
+class AdminScheduleTypeSummary(BaseModel):
+    schedule_type: str
+    schedule_type_name: str
+    is_active: bool
+    is_base_type: bool
+    schedule_count: int
+    route_count: int
+    exception_count: int
+
+
+class AdminScheduleTypeCopyRequest(BaseModel):
+    # schedules.schedule_type 컬럼이 20자라 그 안으로 맞춘다.
+    target_schedule_type: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9_-]+$")
+    # 대상 유형이 없을 때 새로 만들 이름. 이미 있는 유형이면 무시한다.
+    target_schedule_type_name: str | None = Field(default=None, max_length=50)
+    target_is_active: bool = True
+
+
+class AdminScheduleTypeCopyResponse(BaseModel):
+    source_schedule_type: str
+    target_schedule_type: str
+    created_type: bool
+    copied_schedule_count: int
+
+
+class AdminScheduleCalendarDay(BaseModel):
+    date: date
+    is_holiday: bool
+    schedule_type: str | None
+    schedule_type_name: str | None
+    is_base_type: bool
+    # 적용 유형에 회차가 있는지. 없으면 그날 앱 시간표가 빈다.
+    has_timetable: bool
+    problem: str | None
