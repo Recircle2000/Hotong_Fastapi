@@ -433,7 +433,7 @@ export function ExceptionForm({
         />
         <ToggleField
           checked={form.include_holiday}
-          label="공휴일 적용"
+          label="월~금 공휴일 적용"
           onChange={(checked) => onChange({ ...form, include_holiday: checked })}
         />
         <ToggleField
@@ -442,6 +442,10 @@ export function ExceptionForm({
           onChange={(checked) => onChange({ ...form, is_activate: checked })}
         />
       </div>
+      <p className="text-xs leading-5 text-slate-500">
+        월~금이 공휴일이면 요일 칸 대신 &apos;월~금 공휴일 적용&apos;을 봅니다. 토·일은 공휴일이어도 그 요일 칸을 봅니다.
+        기간이 겹치는 예외가 여럿이면 기간이 짧은 예외가 먼저 적용됩니다.
+      </p>
       <div className="flex justify-end gap-2">
         <button
           type="button"

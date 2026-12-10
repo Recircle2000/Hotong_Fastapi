@@ -8,13 +8,13 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from typing import List
 from datetime import time, date
 from utils.security import get_current_admin
-from holidayskr import is_holiday
 
 from database import get_db
 from models.shuttle import Schedule, ScheduleStop, ShuttleStation, ShuttleRoute
 from models.schedule_types import ScheduleType, ScheduleException
 from utils.redis_client import get_cache, set_cache, delete_pattern
 from utils.serializer import serialize_models
+from services.holiday import is_holiday
 from schemas.shuttle_delay import (
     ShuttleDelayReportRequest,
     ShuttleDelayReportResponse,
@@ -63,6 +63,16 @@ STATION_LOGICAL_NAME_ALIASES = {
 CAMPUS_STATION_NAMES = {"아산캠퍼스", "천안캠퍼스"}
 
 
+def invalidate_date_resolution_cache() -> None:
+    """날짜마다 적용 일정이 달라지는 캐시를 지운다. 예외 일정이나 공휴일이 바뀌면 부른다."""
+    delete_pattern(f"{RESOLVED_SCHEDULE_TYPE_CACHE_KEY_PREFIX}:*")
+    delete_pattern("schedules-by-date:*")
+    # 정류장별 날짜 시간표(station_schedules:{id}:{date})도 날짜 판단 결과에 따라 달라진다.
+    delete_pattern("station_schedules:*")
+    delete_pattern(f"{JOURNEY_DESTINATIONS_CACHE_KEY_PREFIX}:*")
+    delete_pattern(f"{JOURNEY_CACHE_KEY_PREFIX}:*")
+
+
 def _is_missing_relation_or_column(exc: ProgrammingError | OperationalError, *names: str) -> bool:
     message = str(getattr(exc, "orig", exc)).lower()
     return any(name.lower() in message for name in names)
@@ -89,7 +99,6 @@ def resolve_schedule_type(db: Session, target_date: date) -> tuple[str, str]:
         if cached_schedule_type and cached_schedule_type_name:
             return cached_schedule_type, cached_schedule_type_name
 
-    date_str = target_date.strftime('%Y-%m-%d')
     weekday = target_date.weekday()  # 0=월요일, 6=일요일
     # 1. 기본 타입 결정
     if weekday == 5:
@@ -101,7 +110,8 @@ def resolve_schedule_type(db: Session, target_date: date) -> tuple[str, str]:
     else:
         base_schedule_type = "Weekday"
     # 2. 공휴일 판단
-    if is_holiday(date_str):
+    holiday = is_holiday(db, target_date)
+    if holiday:
         base_schedule_type = "Holiday"
     # 3. 예외 일정 매칭
     try:
@@ -126,16 +136,25 @@ def resolve_schedule_type(db: Session, target_date: date) -> tuple[str, str]:
     applicable_exception = None
     applicable_exception_type = None
     if schedule_exceptions:
+        # 겹치는 예외는 기간이 짧은 것, 같으면 나중에 만든 것이 먼저다.
+        # 방학 같은 긴 예외 위에 하루짜리 예외를 얹으면 그날은 하루짜리가 적용된다.
+        schedule_exceptions = sorted(
+            schedule_exceptions,
+            key=lambda pair: ((pair[0].end_date - pair[0].start_date).days, -pair[0].id),
+        )
         for exception, exception_type in schedule_exceptions:
             should_apply_exception = False
+            # 월~금 공휴일은 요일 칸이 아니라 '공휴일' 칸을 본다.
+            # 예전에는 금요일 공휴일이 '금요일' 칸을 봐서 방학 중 성탄절에 방학 운행이 나왔다.
+            # 토·일은 공휴일이어도 그 요일 칸을 본다(토·일 전용 예외가 공휴일과 겹쳐도 적용되도록).
             if weekday == 5:
                 should_apply_exception = exception.include_saturday
-            elif weekday == 4:
-                should_apply_exception = exception.include_weekday_friday
             elif weekday == 6:
                 should_apply_exception = exception.include_sunday
-            elif base_schedule_type == "Holiday":
+            elif holiday:
                 should_apply_exception = exception.include_holiday
+            elif weekday == 4:
+                should_apply_exception = exception.include_weekday_friday
             else:
                 should_apply_exception = exception.include_weekday
             if should_apply_exception:
@@ -1254,10 +1273,7 @@ def create_schedule_exception(
     
     # 캐시 무효화
     delete_pattern("schedule_exceptions")
-    delete_pattern("schedules-by-date:*")
-    delete_pattern(f"{RESOLVED_SCHEDULE_TYPE_CACHE_KEY_PREFIX}:*")
-    delete_pattern(f"{JOURNEY_DESTINATIONS_CACHE_KEY_PREFIX}:*")
-    delete_pattern(f"{JOURNEY_CACHE_KEY_PREFIX}:*")
+    invalidate_date_resolution_cache()
     
     # 예외 일정과 일정 유형 이름 함께 반환
     response = {
@@ -1370,10 +1386,7 @@ def update_schedule_exception(
     
     # 캐시 무효화
     delete_pattern("schedule_exceptions")
-    delete_pattern("schedules-by-date:*")
-    delete_pattern(f"{RESOLVED_SCHEDULE_TYPE_CACHE_KEY_PREFIX}:*")
-    delete_pattern(f"{JOURNEY_DESTINATIONS_CACHE_KEY_PREFIX}:*")
-    delete_pattern(f"{JOURNEY_CACHE_KEY_PREFIX}:*")
+    invalidate_date_resolution_cache()
     
     # 현재 일정 유형 이름 가져오기
     if not schedule_type_name:
@@ -1433,10 +1446,7 @@ def delete_schedule_exception(
     
     # 캐시 무효화
     delete_pattern("schedule_exceptions")
-    delete_pattern("schedules-by-date:*")
-    delete_pattern(f"{RESOLVED_SCHEDULE_TYPE_CACHE_KEY_PREFIX}:*")
-    delete_pattern(f"{JOURNEY_DESTINATIONS_CACHE_KEY_PREFIX}:*")
-    delete_pattern(f"{JOURNEY_CACHE_KEY_PREFIX}:*")
+    invalidate_date_resolution_cache()
     
     return {"message": f"예외 일정 ID {exception_id}가 삭제되었습니다."}
 
