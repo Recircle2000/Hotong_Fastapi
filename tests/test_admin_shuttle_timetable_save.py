@@ -258,6 +258,33 @@ class AdminShuttleTimetableSaveTests(unittest.TestCase):
         payload["station_ids"] = [1, 2, 99]
         self.assert_rejected(payload, 404, "STATION_NOT_FOUND")
 
+    def test_schedule_that_does_not_fit_table_is_rejected(self):
+        """순환 회차(같은 정류장 두 번)나 열과 순서가 다른 회차는 저장하면 데이터가 바뀌므로 막는다."""
+        with self.SessionLocal() as db:
+            # 회차 11을 도착 → 천안아산역 순서로 바꾼다(열 순서와 반대).
+            for stop in db.query(ScheduleStop).filter(ScheduleStop.schedule_id == 11):
+                stop.stop_order = 1 if stop.station_id == 3 else 2
+            db.commit()
+        self.login()
+
+        response = self.client.put(URL, json=self.current_payload())
+
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(response.json()["detail"]["code"], "UNSUPPORTED_TIMETABLE")
+        self.assertEqual(self.stops(10), [(1, "08:00", 1), (2, "08:10", 2), (3, "08:30", 4)])
+
+    def test_loop_schedule_visiting_station_twice_is_rejected(self):
+        with self.SessionLocal() as db:
+            db.add(ScheduleStop(schedule_id=10, station_id=1, arrival_time=time(8, 50), stop_order=5))
+            db.commit()
+        self.login()
+
+        response = self.client.put(URL, json=self.current_payload())
+
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(response.json()["detail"]["code"], "UNSUPPORTED_TIMETABLE")
+        self.assertEqual(len(self.stops(10)), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

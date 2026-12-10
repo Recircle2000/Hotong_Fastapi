@@ -365,6 +365,10 @@ export function ShuttleTimetablePage() {
                             setEditingKey(null);
                             await loadTimetable();
                           }}
+                          onStale={async () => {
+                            setEditingKey(null);
+                            await loadTimetable();
+                          }}
                           onError={handleError}
                         />
                       ) : (

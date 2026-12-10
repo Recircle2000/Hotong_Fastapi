@@ -261,6 +261,28 @@ def _same_stops(schedule: Schedule, desired: list[tuple[int, time, int]]) -> boo
     return current == [(station_id, value) for station_id, value, _ in desired]
 
 
+def _ensure_fits_table(station_ids: list[int], schedules: Sequence[Schedule]) -> None:
+    """남길 회차가 "정류장 하나 = 열 하나, 열 순서대로 정차" 모양인지 확인한다.
+
+    순환 노선처럼 한 회차가 같은 정류장을 두 번 지나거나 회차마다 정류장 순서가 다르면,
+    조회 화면이 한 열로 합쳐 보여 주므로 그대로 저장하면 시각이 사라지거나 순서가 바뀐다.
+    """
+    position = {station_id: index for index, station_id in enumerate(station_ids)}
+    for schedule in schedules:
+        sequence = [
+            stop.station_id
+            for stop in sorted(schedule.stops, key=lambda item: (item.stop_order, item.id))
+        ]
+        columns = [position[station_id] for station_id in sequence if station_id in position]
+        if len(set(sequence)) != len(sequence) or columns != sorted(columns):
+            raise TimetableAdminError(
+                400,
+                "UNSUPPORTED_TIMETABLE",
+                "이 노선 시간표는 같은 정류장을 두 번 지나거나 회차마다 정류장 순서가 달라 표 편집으로 저장할 수 없습니다. "
+                "CSV로 내보내 고친 뒤 다시 등록하세요.",
+            )
+
+
 def save_route_timetable(
     db: Session,
     schedule_type: str,
@@ -277,9 +299,12 @@ def save_route_timetable(
     if db.get(ShuttleRoute, route_id) is None:
         raise TimetableAdminError(404, "ROUTE_NOT_FOUND", f"노선 {route_id}을(를) 찾을 수 없습니다.")
 
+    # 두 관리자가 동시에 저장하면 같은 스냅샷으로 검증을 통과해 정류장 행이 섞일 수 있어 회차 행을 잠근다.
+    # (SQLite 테스트에서는 무시된다.)
     existing = (
         db.query(Schedule)
         .filter(Schedule.schedule_type == schedule_type, Schedule.route_id == route_id)
+        .with_for_update()
         .all()
     )
     type_exists = (
@@ -323,6 +348,8 @@ def save_route_timetable(
             "SCHEDULE_MISMATCH",
             f"회차 {unknown_ids[0]}은(는) 이 노선·유형의 회차가 아닙니다.",
         )
+
+    _ensure_fits_table(station_ids, [existing_by_id[schedule_id] for schedule_id in requested_ids])
 
     created = updated = unchanged = 0
     delete_ids = [schedule_id for schedule_id in existing_by_id if schedule_id not in set(requested_ids)]

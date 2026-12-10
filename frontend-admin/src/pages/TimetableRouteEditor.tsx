@@ -1,5 +1,6 @@
 import { type ClipboardEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
+import { ApiError } from "../lib/api";
 import { saveShuttleRouteTimetable } from "../lib/shuttleTimetableApi";
 import type {
   ShuttleStation,
@@ -44,6 +45,7 @@ export function TimetableRouteEditor({
   stations,
   onCancel,
   onSaved,
+  onStale,
   onError,
 }: {
   section: ShuttleTimetableSection;
@@ -52,6 +54,8 @@ export function TimetableRouteEditor({
   stations: ShuttleStation[] | null;
   onCancel: () => void;
   onSaved: () => Promise<void>;
+  /** 편집하는 동안 다른 곳에서 표가 바뀌어 저장이 거부됐을 때. 편집을 닫고 표를 다시 읽는다. */
+  onStale: () => Promise<void>;
   onError: (error: unknown, fallbackMessage: string) => Promise<void>;
 }) {
   const { showToast } = useToast();
@@ -246,6 +250,11 @@ export function TimetableRouteEditor({
       );
       await onSaved();
     } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        showToast(`${error.message} 고친 내용은 적용되지 않았습니다.`, "error");
+        await onStale();
+        return;
+      }
       await onError(error, "시간표 저장에 실패했습니다.");
     } finally {
       setIsSaving(false);
