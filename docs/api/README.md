@@ -4,7 +4,7 @@
 
 - 기준 커밋: `c1fe84d` (develop)
 - 운영 주소: `https://hotong.click`
-- 대상: HTTP 엔드포인트 103개, WebSocket 7개
+- 대상: HTTP 엔드포인트 105개, WebSocket 7개
 
 ## 문서 구성
 
@@ -18,6 +18,7 @@
 | [05. 공지](05-notice.md) | 일반 공지, 긴급 공지 | 7 |
 | [06. 택시팟](06-taxi.md) | 팟 생성·참여·채팅, 신고·차단·제재, 푸시 알림 | HTTP 22 + WS 1 |
 | [07. 관리자 API](07-admin-v2.md) | admin-v2 SPA용: 공지(이미지 업로드 포함)·셔틀 정류장·택시 운영·신고 처리 | 31 |
+| [08. 캠퍼스 날씨](08-weather.md) | 아산·천안캠퍼스 현재 날씨와 시간별·요일별 예보 (기상청) | 2 |
 
 각 문서는 **엔드포인트 목록 → 동작 원리(다이어그램) → 엔드포인트별 상세** 순서다. 다이어그램은 Mermaid로 작성돼 GitHub와 PyCharm(Mermaid 플러그인)에서 바로 렌더링된다.
 
@@ -45,7 +46,7 @@ flowchart TB
     end
 
     subgraph External[외부 서비스]
-        DATA[공공데이터포털<br/>버스 위치]
+        DATA[공공데이터포털<br/>버스 위치, 기상청 예보]
         SEOUL[서울 열린데이터광장<br/>지하철 도착·시간표]
         FCM[Firebase Cloud Messaging]
         GH[GitHub Pages<br/>bus_times.json 등 정적 데이터]
@@ -87,6 +88,7 @@ FastAPI 프로세스 안에서 요청과 무관하게 도는 작업. 서버 시�
 | 시내버스 위치 폴링·브로드캐스트 | 5초 | WebSocket 접속자가 있을 때만 | [03](03-city-bus.md#동작-원리) |
 | 지하철 도착 정보 폴링·브로드캐스트 | 10초 | WebSocket 접속자가 있을 때만 | [04](04-subway.md#동작-원리) |
 | 지하철 시간표 갱신 | 매일 02:00 | 항상 | [04](04-subway.md#시간표-갱신-주기) |
+| 캠퍼스 날씨 갱신 | 기상청 발표 시각마다 | `WEATHER_SYNC_ENABLED` 가 `false` 가 아닐 때 | [08](08-weather.md#동작-원리) |
 | 택시 푸시 발송 | 메시지마다 | `FIREBASE_CREDENTIALS_B64` 설정 시 | [06](06-taxi.md#푸시-알림) |
 
 ### 데이터가 클라이언트에 도달하는 세 가지 방식
@@ -130,7 +132,7 @@ FastAPI 프로세스 안에서 요청과 무관하게 도는 작업. 서버 시�
 
 | 방식 | 대상 엔드포인트 | 자격 증명 | 검증 | 상세 |
 |---|---|---|---|---|
-| **없음** | 셔틀·시내버스·지하철·공지 조회, `/api/app-config`, `/health` | — | — | — |
+| **없음** | 셔틀·시내버스·지하철·공지·날씨 조회, `/api/app-config`, `/health` | — | — | — |
 | **Supabase Bearer** | `/api/app-auth/me`, `/api/taxi/*`, `/ws/taxi` | Supabase access token (ES256 JWT) | JWKS 서명 검증 + 학교 이메일 도메인 + OTP 로그인 여부 | [01](01-auth.md#access-token-검증-규칙) |
 | **관리자 JWT** | `/shuttle/admin/*`, `/notices` 쓰기, 캐시 무효화 | 자체 발급 JWT (HS256, 2시간) | `SECRET_KEY` 서명 + `users.is_admin` | [01](01-auth.md#관리자-인증) |
 | **관리자 세션** | `/api/admin-v2/*`, `/auth/session-status`, `/auth/token/refresh` | `session` 쿠키 | `users.is_admin` | [01](01-auth.md#관리자-인증) |
@@ -159,6 +161,7 @@ FastAPI 기본 형식 `{"detail": …}` 을 쓴다. `detail` 의 모양은 도�
 | 긴급 공지 | ISO 8601, **오프셋 없음** | KST |
 | 셔틀 | `HH:MM:SS` (time), `YYYY-MM-DD` (date) | KST (날짜 개념만 있음) |
 | 지하철 시간표 | `HH:MM:SS` 문자열 | KST |
+| 날씨 | ISO 8601, 오프셋(`+09:00`) 포함 | KST |
 | 서버 내부 판단 (버스 운행 시간대, 지하철 평일/주말, 02:00 작업) | 서버 로컬 시각 | 컨테이너 `TZ=Asia/Seoul` |
 
 ### 앱의 서버 주소
@@ -221,7 +224,8 @@ DB가 죽어도 200에 `"database": "unhealthy"` 로 응답한다. 반면 Redis�
 | `SUPABASE_PROJECT_URL` | 택시 사용 시 | `https://<ref>.supabase.co`. 토큰 발급자·JWKS 주소의 기준. 없으면 앱 인증 API가 503 |
 | `APP_AUTH_TEST_EMAILS` | 아니오 | 학교 도메인이 아니어도 허용할 이메일(쉼표 구분) |
 | `APP_AUTH_REVIEW_EMAILS` / `APP_AUTH_REVIEW_CODE` / `SUPABASE_SERVICE_ROLE_KEY` | 아니오 | 셋 다 있어야 심사용 로그인이 켜진다 |
-| `API_KEY` | 예 | 공공데이터포털 버스 위치 API 키 |
+| `API_KEY` | 예 | 공공데이터포털 키(URL 인코딩된 값). 버스 위치·공휴일·날씨가 함께 쓴다 |
+| `WEATHER_SYNC_ENABLED` | 아니오 | 기본 `true`. `false` 면 그 프로세스가 기상청 자료를 받지 않는다 |
 | `SEOUL_SUBWAY_KEY` | 예 | 서울 열린데이터광장 지하철 API 키 |
 | `FIREBASE_CREDENTIALS_B64` | 아니오 | FCM 서비스 계정 JSON의 base64. 없으면 푸시가 꺼진다 |
 
@@ -339,6 +343,13 @@ DB가 죽어도 200에 `"database": "unhealthy"` 로 응답한다. 반면 Redis�
 | PUT | `/api/taxi/me/push-token` |
 | DELETE | `/api/taxi/me/push-token` |
 | WS | `/ws/taxi` |
+
+### 캠퍼스 날씨 — [08-weather.md](08-weather.md)
+
+| 메서드 | 경로 | 인증 | 앱 |
+|---|---|---|---|
+| GET | `/weather/current` | 없음 | 예정 |
+| GET | `/weather/forecast` | 없음 | 예정 |
 
 ### 관리자 — [07-admin-v2.md](07-admin-v2.md)
 

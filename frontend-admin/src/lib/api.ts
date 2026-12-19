@@ -201,6 +201,13 @@ export function updateAdminTaxiEnabled(taxiEnabled: boolean) {
   });
 }
 
+export function updateAdminWeatherEnabled(weatherEnabled: boolean) {
+  return apiRequest<AdminAppSettings>("/app-settings", {
+    method: "PUT",
+    body: { weather_enabled: weatherEnabled },
+  });
+}
+
 export function getAdminTaxiLocations() {
   return apiRequest<AdminTaxiLocation[]>("/taxi-locations");
 }

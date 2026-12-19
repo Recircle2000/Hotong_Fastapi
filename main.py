@@ -1,7 +1,8 @@
 # main.py 수정
 from fastapi import FastAPI
-from routers import app_auth, app_config, auth, bus, notice, shuttle, subway, emergency_notice, admin_v2, taxi, admin_v2_city_bus, admin_v2_shuttle_delay, admin_v2_holiday, admin_v2_shuttle_timetable
+from routers import app_auth, app_config, auth, bus, notice, shuttle, subway, emergency_notice, admin_v2, taxi, admin_v2_city_bus, admin_v2_shuttle_delay, admin_v2_holiday, admin_v2_shuttle_timetable, weather
 from services.holiday import holiday_sync_enabled, holiday_sync_loop
+from services.weather_store import weather_sync_enabled, weather_sync_loop
 from fastapi.middleware.cors import CORSMiddleware
 import asyncio
 from contextlib import asynccontextmanager
@@ -40,9 +41,13 @@ async def lifespan(app: FastAPI):
     await check_connections()
     # 공휴일 동기화는 기동을 막지 않도록 백그라운드에서 돈다. 실패해도 DB의 기존 공휴일로 판단한다.
     holiday_sync_task = asyncio.create_task(holiday_sync_loop()) if holiday_sync_enabled() else None
+    # 날씨도 백그라운드에서 받는다. 실패하면 마지막 정상값으로 응답한다.
+    weather_sync_task = asyncio.create_task(weather_sync_loop()) if weather_sync_enabled() else None
     yield
     if holiday_sync_task:
         holiday_sync_task.cancel()
+    if weather_sync_task:
+        weather_sync_task.cancel()
     await bus.shutdown_event()
     await subway.shutdown_event()
 
@@ -80,6 +85,7 @@ app.include_router(admin_v2_shuttle_delay.router)
 app.include_router(admin_v2_holiday.router)
 app.include_router(admin_v2_shuttle_timetable.router)
 app.include_router(subway.router, tags=["Subway"])
+app.include_router(weather.router)
 
 app.add_middleware(
     CORSMiddleware,

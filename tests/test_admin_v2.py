@@ -359,6 +359,24 @@ class AdminV2ApiTests(unittest.TestCase):
         self.client.put("/api/admin-v2/app-settings", json={"taxi_enabled": True})
         self.assertTrue(self.client.get("/api/app-config").json()["taxi_enabled"])
 
+    def test_weather_switch_updates_public_app_config(self):
+        clear_app_settings_cache()
+        url = "/api/admin-v2/app-settings"
+        self.assertEqual(self.client.put(url, json={"weather_enabled": True}).status_code, 401)
+        self.assertFalse(self.client.get("/api/app-config").json()["weather_enabled"])
+
+        self.client.post(
+            "/api/admin-v2/auth/login",
+            json={"email": "admin@example.com", "password": "secret123"},
+        )
+        before = self.client.get(url).json()
+        self.assertFalse(before["weather_enabled"])
+        updated = self.client.put(url, json={"weather_enabled": True}).json()
+        self.assertEqual(updated, {**before, "weather_enabled": True})  # 다른 설정은 그대로
+        self.assertTrue(self.client.get("/api/app-config").json()["weather_enabled"])
+        self.client.put(url, json={"weather_enabled": False})
+        self.assertFalse(self.client.get("/api/app-config").json()["weather_enabled"])
+
     def _seed_taxi_reports(self):
         now = datetime(2026, 9, 13, 3, 0, tzinfo=timezone.utc)
         owner_id, member_id, other_id = uuid4(), uuid4(), uuid4()
