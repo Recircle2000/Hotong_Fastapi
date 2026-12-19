@@ -34,4 +34,8 @@ export const navGroups = [
       { path: "/taxi-locations", label: "거점·운영 설정" },
     ],
   },
+  {
+    label: "날씨",
+    items: [{ path: "/weather", label: "운영 설정" }],
+  },
 ] as const;

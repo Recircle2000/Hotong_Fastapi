@@ -258,6 +258,7 @@ sequenceDiagram
 | 필드 | 타입 | 설명 |
 |---|---|---|
 | `taxi_enabled` | boolean | 택시 서비스 운영 여부. 설정 행이 없으면 `true` |
+| `weather_enabled` | boolean | [캠퍼스 날씨](08-weather.md) 제공 여부. 설정 행이 없으면 `false`. 이 필드를 모르는 앱 1.3.0은 무시한다 |
 
 **동작**
 

@@ -682,12 +682,15 @@ CSV 일괄 등록도 같은 방식이다. 시간표 관리 화면의 [CSV 내보
 |---|---|---|
 | `taxi_enabled` | boolean | 택시팟 서비스 운영 여부 |
 | `taxi_updated_at` | datetime \| null | 마지막 변경 시각. 한 번도 바꾼 적 없으면 `null` |
+| `weather_enabled` | boolean | [캠퍼스 날씨](08-weather.md) 제공 여부. 기본 `false` |
 
 ## PUT /api/admin-v2/app-settings
 
 - **소스**: [routers/admin_v2.py:377](../../routers/admin_v2.py) → `services/app_settings.py` `set_taxi_enabled`
 
-**요청 본문**: `{ "taxi_enabled": false }`
+**요청 본문**: `{ "taxi_enabled": false }` 또는 `{ "weather_enabled": true }`. 보낸 값만 바뀐다.
+
+`weather_enabled`는 관리자 화면 **날씨 > 운영 설정**에서 바꾼다. 끄면 `/weather/*`가 `enabled = false`로 응답한다.
 
 **응답 200**: 변경 후의 설정
 
