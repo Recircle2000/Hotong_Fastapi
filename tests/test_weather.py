@@ -1,7 +1,9 @@
+import asyncio
 import logging
 import math
 import os
 import tempfile
+import threading
 import unittest
 from datetime import date, datetime, timedelta
 from unittest.mock import MagicMock, patch
@@ -352,6 +354,40 @@ class SyncTests(WeatherTestCase):
         now = self.sync("2026-12-19T04:12")  # 다음 발표분은 다시 받는다
         self.assertEqual(self.current(now)["observed_at"], kst("2026-12-19T04:00"))
 
+    def test_mid_term_retries_last_until_the_next_issue(self):
+        self.kma.fail.add("getMidLandFcst")
+        now = kst("2026-12-19T18:12")
+        while now < kst("2026-12-20T14:00"):
+            store.sync_weather(now)
+            now += timedelta(minutes=5)
+        self.assertLessEqual(self.kma.count("getMidLandFcst"), len(store.RETRY_DELAYS_MINUTES[kma.MID_LAND]) + 1)
+        self.kma.fail.clear()  # 다음 날 오후에 활용신청이 승인된 경우
+        for minutes in range(0, 250, 5):
+            store.sync_weather(now + timedelta(minutes=minutes))
+        entry = store.get_state()["data"][store.entry_key(kma.MID_LAND, kma.MID_LAND_REGION)]
+        self.assertEqual(entry["issued_at"], "2026-12-19T18:00:00+09:00")
+
+    def test_shutdown_skips_the_remaining_jobs(self):
+        started, release, calls = threading.Event(), threading.Event(), []
+
+        def slow_fetch(product, target, issue):
+            calls.append((product, target))
+            started.set()
+            release.wait(5)
+            raise kma.WeatherFetchError("느린 응답")
+
+        async def run_and_stop():
+            task = asyncio.create_task(store.weather_sync_loop())
+            await asyncio.to_thread(started.wait, 5)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            release.set()
+
+        self.addCleanup(store._stopping.clear)
+        with patch.object(store, "SYNC_START_DELAY_SECONDS", 0), patch("services.weather_kma.fetch", slow_fetch):
+            asyncio.run(run_and_stop())  # 작업 스레드가 끝날 때까지 기다린다
+        self.assertEqual(len(calls), 1)
+
     def test_falls_back_to_previous_issue_when_latest_is_not_ready(self):
         self.kma.missing.add(("getVilageFcst", "202612190500"))
         now = self.sync("2026-12-19T05:12")
@@ -603,6 +639,15 @@ class CurrentTests(WeatherTestCase):
             store.sync_weather(now)
             view = self.current(now)
             self.assertEqual((view["message"], view["message_basis"]["rest_of_today_dry"]), (message, dry))
+
+    def test_stale_forecast_is_not_called_dry(self):
+        self.sync("2026-12-19T08:20")
+        self.kma.fail.add("getVilageFcst")
+        fresh = self.current(self.sync("2026-12-19T15:00"))
+        self.assertTrue(fresh["message_basis"]["rest_of_today_dry"])
+        stale = self.current(self.sync("2026-12-19T15:20"))
+        self.assertEqual((stale["is_stale"], stale["message"]), (True, "흐림"))
+        self.assertIsNone(stale["message_basis"]["rest_of_today_dry"])
 
     def test_staleness(self):
         self.sync("2026-12-19T10:20")  # 10시 실황, 08시 단기예보

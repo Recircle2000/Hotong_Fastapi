@@ -39,7 +39,7 @@ class WeatherMessageBasis(BaseModel):
     kind: Literal["precipitation_now", "precipitation_later", "heat", "cold", "condition"]
     # heat·cold 판단에 쓴 기온(℃)
     temperature: float | None = None
-    # 오늘 남은 시간에 강수 예보가 없는지. 예보가 모자라거나 확률이 높아 단정할 수 없으면 null
+    # 오늘 남은 시간에 강수 예보가 없는지. 예보가 모자라거나 오래됐거나 확률이 높아 단정할 수 없으면 null
     rest_of_today_dry: bool | None = None
 
 

@@ -44,13 +44,15 @@ MAX_SLEEP_SECONDS = 60 * 60
 BACKFILL = "backfill"
 
 # 한 발표분을 받지 못했을 때 다시 시도할 간격(분). 최대 시도 횟수는 길이 + 1이다.
-# 매시간 나오는 자료는 다음 발표 전에 끝내고, 하루 한 번인 중기예보는 더 길게 시도한다.
+# 매시간 나오는 자료는 다음 발표 전에 끝낸다. 하루 한 번인 중기예보는 다음 발표 직전까지 4시간마다 이어 가,
+# 활용신청이나 키를 뒤늦게 바로잡아도 하루를 기다리지 않게 한다.
+_MID_RETRY_DELAYS = (5, 15, 30, 60, 120, 240, 240, 240, 240, 240)
 RETRY_DELAYS_MINUTES: dict[str, tuple[int, ...]] = {
     kma.OBSERVATION: (3, 7, 15),
     kma.ULTRA: (3, 7, 15),
     kma.SHORT: (3, 7, 15, 40),
-    kma.MID_LAND: (5, 15, 30, 60, 120, 240),
-    kma.MID_TEMPERATURE: (5, 15, 30, 60, 120, 240),
+    kma.MID_LAND: _MID_RETRY_DELAYS,
+    kma.MID_TEMPERATURE: _MID_RETRY_DELAYS,
     BACKFILL: (5, 30),
 }
 
@@ -72,6 +74,8 @@ def empty_state() -> dict:
 _state: dict = empty_state()
 _state_checked_at: float | None = None
 _state_lock = threading.Lock()
+# 서버가 내려갈 때 켠다. 진행 중인 작업 하나만 마치고 잠금을 푼 뒤 끝낸다.
+_stopping = threading.Event()
 
 
 def reset_state() -> None:
@@ -284,7 +288,7 @@ def sync_weather(now: datetime | None = None) -> bool:
         state = copy.deepcopy(get_state(force_reload=True))
         deadline = time.monotonic() + SYNC_BUDGET_SECONDS
         handled: set[str] = set()
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not _stopping.is_set():
             # 단기예보를 처음 받은 뒤에야 오늘 최저·최고를 채울지 알 수 있어 매번 다시 고른다.
             job = next((item for item in due_jobs(state, now) if entry_key(*item[:2]) not in handled), None)
             if job is None:
@@ -326,12 +330,17 @@ def seconds_until_next_sync(state: dict, now: datetime) -> float:
 
 async def weather_sync_loop() -> None:
     """앱 기동을 막지 않도록 잠시 뒤 시작해 발표 시각에 맞춰 갱신한다."""
+    _stopping.clear()
     await asyncio.sleep(SYNC_START_DELAY_SECONDS)
     while True:
         delay: float = LOCK_BUSY_RETRY_SECONDS
         try:
             if await asyncio.to_thread(sync_weather):
                 delay = seconds_until_next_sync(get_state(), datetime.now(KST))
+        except asyncio.CancelledError:
+            # 작업 스레드는 취소되지 않고 서버 종료가 그 스레드를 기다리므로, 남은 작업을 건너뛰게 한다.
+            _stopping.set()
+            raise
         except Exception as exc:
             logger.error("날씨 동기화 중 예상하지 못한 오류: %s", type(exc).__name__)
         await asyncio.sleep(delay)

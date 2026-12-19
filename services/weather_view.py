@@ -196,7 +196,8 @@ def build_current_view(state: dict, campus: str, now: datetime) -> dict:
         ((at, slot) for at, slot in remaining[1:] if slot and slot["precipitation_type"] in _PRECIPITATION),
         (None, None),
     )
-    known = all(
+    # 갱신이 밀린 단기예보로는 그사이 비 예보가 새로 나왔는지 알 수 없다.
+    known = not weather.is_stale(kma.SHORT) and all(
         slot is not None and slot["precipitation_type"] is not None and slot["precipitation_probability"] is not None
         for _, slot in remaining
     )
@@ -210,7 +211,7 @@ def build_current_view(state: dict, campus: str, now: datetime) -> dict:
     elif known and max(probabilities) < DRY_MAX_PROBABILITY:
         dry = True
     else:
-        # 예보가 모자라거나, 강수 예보는 없지만 확률이 높아 단정할 수 없다.
+        # 예보가 모자라거나 오래됐거나, 강수 예보는 없지만 확률이 높아 단정할 수 없다.
         dry = None
 
     if raining_now:
