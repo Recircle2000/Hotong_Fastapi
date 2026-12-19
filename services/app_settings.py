@@ -107,6 +107,18 @@ def set_shuttle_skip_prone_stops(
     return _set_setting(db, SHUTTLE_SKIP_PRONE_STOPS_KEY, list(stops), admin_id=admin_id)
 
 
+WEATHER_ENABLED_KEY = "weather_enabled"
+
+
+def is_weather_enabled(db: Session) -> bool:
+    """캠퍼스 날씨 제공 여부. 앱 1.3.0 호환을 위해 기본은 꺼짐."""
+    return bool(_get_setting(db, WEATHER_ENABLED_KEY, False))
+
+
+def set_weather_enabled(db: Session, enabled: bool, *, admin_id: int | None) -> AppSetting:
+    return _set_setting(db, WEATHER_ENABLED_KEY, bool(enabled), admin_id=admin_id)
+
+
 def get_taxi_setting_updated_at(db: Session) -> datetime | None:
     row = db.get(AppSetting, TAXI_ENABLED_KEY)
     return None if row is None else row.updated_at

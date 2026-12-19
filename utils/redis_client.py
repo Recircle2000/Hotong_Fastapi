@@ -139,3 +139,38 @@ def delete_pattern(pattern: str) -> int:
         else:
             print(f"Redis 패턴 삭제 오류: {e}")
         return 0
+
+
+def acquire_lock(key: str, token: str, ttl_seconds: int) -> bool | None:
+    """
+    여러 프로세스 중 하나만 작업하도록 잠금을 잡습니다.
+    잡으면 True, 다른 프로세스가 잡고 있으면 False, Redis를 쓸 수 없으면 None입니다.
+    """
+    if not redis_available():
+        return None
+    try:
+        return bool(redis_client.set(key, token, nx=True, ex=ttl_seconds))
+    except Exception as e:
+        if _is_connection_error(e):
+            _mark_redis_down(e)
+        else:
+            print(f"Redis 잠금 오류: {e}")
+        return None
+
+
+def release_lock(key: str, token: str) -> None:
+    """
+    내가 잡은 잠금만 풉니다. 만료된 뒤 다른 프로세스가 잡은 잠금은 건드리지 않습니다.
+    """
+    if not redis_available():
+        return
+    try:
+        redis_client.eval(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0",
+            1, key, token,
+        )
+    except Exception as e:
+        if _is_connection_error(e):
+            _mark_redis_down(e)
+        else:
+            print(f"Redis 잠금 해제 오류: {e}")

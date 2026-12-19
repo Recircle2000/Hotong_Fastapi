@@ -94,6 +94,7 @@ export interface AdminAppSettings {
   shuttle_delay_report_enabled: boolean;
   shuttle_delay_min_reporters: number;
   shuttle_skip_prone_stops: AdminShuttleSkipProneStop[];
+  weather_enabled: boolean;
 }
 
 export type TaxiLocationCategory = "campus" | "station" | "terminal" | "other";

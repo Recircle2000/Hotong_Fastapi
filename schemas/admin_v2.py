@@ -136,6 +136,7 @@ class AdminAppSettingsResponse(BaseModel):
     shuttle_delay_report_enabled: bool = False
     shuttle_delay_min_reporters: int = 2
     shuttle_skip_prone_stops: list[AdminShuttleSkipProneStop] = []
+    weather_enabled: bool = False
 
 
 class AdminAppSettingsUpdateRequest(BaseModel):
@@ -144,6 +145,7 @@ class AdminAppSettingsUpdateRequest(BaseModel):
     shuttle_delay_report_enabled: bool | None = None
     shuttle_delay_min_reporters: int | None = Field(default=None, ge=1, le=10)
     shuttle_skip_prone_stops: list[AdminShuttleSkipProneStop] | None = None
+    weather_enabled: bool | None = None
 
 
 class AdminTaxiPartyCancelRequest(BaseModel):
