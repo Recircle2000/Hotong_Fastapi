@@ -33,3 +33,5 @@ class AppConfigResponse(BaseModel):
     shuttle_delay_report_enabled: bool = False
     # 캠퍼스 날씨. 1.3.0 앱은 모르는 필드라 무시한다.
     weather_enabled: bool = False
+    # 호통 AI 서버 API. 구버전 앱은 모르는 필드라 무시한다.
+    ai_enabled: bool = False

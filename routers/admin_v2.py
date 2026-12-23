@@ -15,8 +15,9 @@ from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from database import get_db
-from models import User
+from models import AiMonthlyUsage, User
 from schemas.admin_v2 import (
+    AdminAiUsageResponse,
     AdminAppSettingsResponse,
     AdminAppSettingsUpdateRequest,
     AdminEmergencyNoticePayload,
@@ -102,18 +103,28 @@ from services.admin_shuttle_station import (
 from services.shuttle_timetable import build_admin_shuttle_timetable
 from utils.redis_client import delete_pattern
 from services.app_settings import (
+    get_ai_app_check_mode,
+    get_ai_daily_device_limit,
+    get_ai_monthly_budget_krw,
     get_shuttle_delay_min_reporters,
     get_shuttle_skip_prone_stops,
     get_taxi_setting_updated_at,
+    is_ai_enabled,
     is_shuttle_delay_enabled,
     is_taxi_enabled,
     is_weather_enabled,
+    set_ai_app_check_mode,
+    set_ai_daily_device_limit,
+    set_ai_enabled,
+    set_ai_monthly_budget_krw,
     set_shuttle_delay_enabled,
     set_shuttle_delay_min_reporters,
     set_shuttle_skip_prone_stops,
     set_taxi_enabled,
     set_weather_enabled,
 )
+from services.weather_kma import KST
+from datetime import datetime
 from services.shuttle_delay import invalidate_shuttle_delay_cache
 from services.taxi import TaxiServiceError, cancel_party
 from utils.taxi_realtime import publish_message, publish_party_updated
@@ -452,6 +463,10 @@ def serialize_app_settings(db: Session) -> AdminAppSettingsResponse:
         shuttle_delay_min_reporters=get_shuttle_delay_min_reporters(db),
         shuttle_skip_prone_stops=get_shuttle_skip_prone_stops(db),
         weather_enabled=is_weather_enabled(db),
+        ai_enabled=is_ai_enabled(db),
+        ai_monthly_budget_krw=get_ai_monthly_budget_krw(db),
+        ai_daily_device_limit=get_ai_daily_device_limit(db),
+        ai_app_check_mode=get_ai_app_check_mode(db),
     )
 
 
@@ -484,9 +499,44 @@ def update_admin_app_settings(
         )
     if payload.weather_enabled is not None:
         set_weather_enabled(db, payload.weather_enabled, admin_id=current_admin.id)
+    if payload.ai_enabled is not None:
+        set_ai_enabled(db, payload.ai_enabled, admin_id=current_admin.id)
+    if payload.ai_monthly_budget_krw is not None:
+        set_ai_monthly_budget_krw(db, payload.ai_monthly_budget_krw, admin_id=current_admin.id)
+    if payload.ai_daily_device_limit is not None:
+        set_ai_daily_device_limit(db, payload.ai_daily_device_limit, admin_id=current_admin.id)
+    if payload.ai_app_check_mode is not None:
+        set_ai_app_check_mode(db, payload.ai_app_check_mode, admin_id=current_admin.id)
     # 셔틀 지연 계산 결과는 설정에 따라 달라지므로 캐시를 비운다.
     invalidate_shuttle_delay_cache()
     return serialize_app_settings(db)
+
+
+@router.get("/ai/usage", response_model=AdminAiUsageResponse)
+def get_admin_ai_usage(
+    year_month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    target_month = year_month or datetime.now(KST).strftime("%Y-%m")
+    budget = get_ai_monthly_budget_krw(db)
+    row = db.get(AiMonthlyUsage, target_month)
+    cost = 0 if row is None else int(row.estimated_cost_krw or 0)
+    return AdminAiUsageResponse(
+        year_month=target_month,
+        request_count=0 if row is None else int(row.request_count or 0),
+        cache_hit_count=0 if row is None else int(row.cache_hit_count or 0),
+        input_tokens=0 if row is None else int(row.input_tokens or 0),
+        cached_input_tokens=0 if row is None else int(row.cached_input_tokens or 0),
+        output_tokens=0 if row is None else int(row.output_tokens or 0),
+        estimated_cost_krw=cost,
+        monthly_budget_krw=budget,
+        remaining_budget_krw=max(0, budget - cost),
+        ai_enabled=is_ai_enabled(db),
+        ai_app_check_mode=get_ai_app_check_mode(db),
+        updated_at=None if row is None else row.updated_at,
+    )
 
 
 def raise_taxi_admin_error(exc: TaxiServiceError) -> None:

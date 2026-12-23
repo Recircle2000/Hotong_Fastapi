@@ -130,6 +130,9 @@ class AdminShuttleSkipProneStop(BaseModel):
     end: str = Field(..., pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
+AdminAiAppCheckMode = Literal["off", "monitor", "enforce"]
+
+
 class AdminAppSettingsResponse(BaseModel):
     taxi_enabled: bool
     taxi_updated_at: datetime | None = None
@@ -137,6 +140,10 @@ class AdminAppSettingsResponse(BaseModel):
     shuttle_delay_min_reporters: int = 2
     shuttle_skip_prone_stops: list[AdminShuttleSkipProneStop] = []
     weather_enabled: bool = False
+    ai_enabled: bool = False
+    ai_monthly_budget_krw: int = 12000
+    ai_daily_device_limit: int = 30
+    ai_app_check_mode: AdminAiAppCheckMode = "monitor"
 
 
 class AdminAppSettingsUpdateRequest(BaseModel):
@@ -146,6 +153,25 @@ class AdminAppSettingsUpdateRequest(BaseModel):
     shuttle_delay_min_reporters: int | None = Field(default=None, ge=1, le=10)
     shuttle_skip_prone_stops: list[AdminShuttleSkipProneStop] | None = None
     weather_enabled: bool | None = None
+    ai_enabled: bool | None = None
+    ai_monthly_budget_krw: int | None = Field(default=None, ge=0, le=1000000)
+    ai_daily_device_limit: int | None = Field(default=None, ge=1, le=1000)
+    ai_app_check_mode: AdminAiAppCheckMode | None = None
+
+
+class AdminAiUsageResponse(BaseModel):
+    year_month: str
+    request_count: int = 0
+    cache_hit_count: int = 0
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    output_tokens: int = 0
+    estimated_cost_krw: int = 0
+    monthly_budget_krw: int = 12000
+    remaining_budget_krw: int = 12000
+    ai_enabled: bool = False
+    ai_app_check_mode: AdminAiAppCheckMode = "monitor"
+    updated_at: datetime | None = None
 
 
 class AdminTaxiPartyCancelRequest(BaseModel):

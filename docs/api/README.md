@@ -19,6 +19,7 @@
 | [06. 택시팟](06-taxi.md) | 팟 생성·참여·채팅, 신고·차단·제재, 푸시 알림 | HTTP 22 + WS 1 |
 | [07. 관리자 API](07-admin-v2.md) | admin-v2 SPA용: 공지(이미지 업로드 포함)·셔틀 정류장·택시 운영·신고 처리 | 31 |
 | [08. 캠퍼스 날씨](08-weather.md) | 아산·천안캠퍼스 현재 날씨와 시간별·요일별 예보 (기상청) | 2 |
+| [09. 호통 AI 채팅](09-ai.md) | Gemini 3.1 Flash-Lite 기반 서버 주도 교통·생활 AI 채팅 및 예산 제어 | 2 |
 
 각 문서는 **엔드포인트 목록 → 동작 원리(다이어그램) → 엔드포인트별 상세** 순서다. 다이어그램은 Mermaid로 작성돼 GitHub와 PyCharm(Mermaid 플러그인)에서 바로 렌더링된다.
 
@@ -228,6 +229,8 @@ DB가 죽어도 200에 `"database": "unhealthy"` 로 응답한다. 반면 Redis�
 | `WEATHER_SYNC_ENABLED` | 아니오 | 기본 `true`. `false` 면 그 프로세스가 기상청 자료를 받지 않는다 |
 | `SEOUL_SUBWAY_KEY` | 예 | 서울 열린데이터광장 지하철 API 키 |
 | `FIREBASE_CREDENTIALS_B64` | 아니오 | FCM 서비스 계정 JSON의 base64. 없으면 푸시가 꺼진다 |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | AI 사용 시 | 호통 AI 서버 API 키 및 모델 ID (기본 `gemini-3.1-flash-lite-preview`) |
+| `FIREBASE_PROJECT_NUMBER` | App Check 시 | Firebase App Check JWT 검증용 프로젝트 번호 |
 
 ---
 
@@ -350,6 +353,13 @@ DB가 죽어도 200에 `"database": "unhealthy"` 로 응답한다. 반면 Redis�
 |---|---|---|---|
 | GET | `/weather/current` | 없음 | 예정 |
 | GET | `/weather/forecast` | 없음 | 예정 |
+
+### 호통 AI — [09-ai.md](09-ai.md)
+
+| 메서드 | 경로 | 인증 | 앱 |
+|---|---|---|---|
+| POST | `/api/ai/chat` | 없음 (선택: App Check) | 예정 |
+| GET | `/api/admin-v2/ai/usage` | 관리자 세션 | |
 
 ### 관리자 — [07-admin-v2.md](07-admin-v2.md)
 
