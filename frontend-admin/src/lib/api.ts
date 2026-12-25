@@ -1,4 +1,10 @@
 import type {
+  AdminAiGuide,
+  AdminAiGuideCategory,
+  AdminAiGuideMiss,
+  AdminAiGuidePayload,
+  AdminAiSettingsUpdatePayload,
+  AdminAiUsage,
   AdminAppSettings,
   AdminShuttleStation,
   AdminShuttleStationPayload,
@@ -208,6 +214,18 @@ export function updateAdminWeatherEnabled(weatherEnabled: boolean) {
   });
 }
 
+export function updateAdminAiSettings(payload: AdminAiSettingsUpdatePayload) {
+  return apiRequest<AdminAppSettings>("/app-settings", {
+    method: "PUT",
+    body: payload,
+  });
+}
+
+export function getAdminAiUsage(yearMonth?: string) {
+  const query = yearMonth ? `?year_month=${encodeURIComponent(yearMonth)}` : "";
+  return apiRequest<AdminAiUsage>(`/ai/usage${query}`);
+}
+
 export function getAdminTaxiLocations() {
   return apiRequest<AdminTaxiLocation[]>("/taxi-locations");
 }
@@ -315,4 +333,53 @@ export function revokeAdminTaxiSanction(id: number, reason: string) {
 
 export function getAdminShuttleTimetable() {
   return apiRequest<ShuttleTimetableSection[]>("/shuttle-timetable");
+}
+
+export function getAdminAiGuides(params?: {
+  category?: AdminAiGuideCategory | "all";
+  q?: string;
+  is_active?: boolean;
+}) {
+  const search = new URLSearchParams();
+  if (params?.category && params.category !== "all") {
+    search.set("category", params.category);
+  }
+  if (params?.q && params.q.trim()) {
+    search.set("q", params.q.trim());
+  }
+  if (params?.is_active !== undefined) {
+    search.set("is_active", String(params.is_active));
+  }
+  const qs = search.toString();
+  return apiRequest<AdminAiGuide[]>(`/ai/guides${qs ? `?${qs}` : ""}`);
+}
+
+export function createAdminAiGuide(payload: AdminAiGuidePayload) {
+  return apiRequest<AdminAiGuide>("/ai/guides", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function updateAdminAiGuide(id: number, payload: AdminAiGuidePayload) {
+  return apiRequest<AdminAiGuide>(`/ai/guides/${id}`, {
+    method: "PUT",
+    body: payload,
+  });
+}
+
+export function deleteAdminAiGuide(id: number) {
+  return apiRequest<void>(`/ai/guides/${id}`, {
+    method: "DELETE",
+  });
+}
+
+export function getAdminAiGuideMisses() {
+  return apiRequest<AdminAiGuideMiss[]>("/ai/guide-misses");
+}
+
+export function deleteAdminAiGuideMiss(id: number) {
+  return apiRequest<void>(`/ai/guide-misses/${id}`, {
+    method: "DELETE",
+  });
 }

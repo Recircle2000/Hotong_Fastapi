@@ -20,3 +20,5 @@ from .taxi_terms import TaxiTermsAgreement
 from .taxi_block import TaxiBlock
 from .city_bus import CityBusRoute, CityBusRelease
 from .shuttle_delay import ShuttleReportDevice, ShuttleDelayReport, ShuttleRunOverride
+from .ai_usage import AiMonthlyUsage
+from .ai_guide import AiGuide, AiGuideMiss

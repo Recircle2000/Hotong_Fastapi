@@ -5,7 +5,12 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from schemas.app_config import AppConfigResponse, BusDataConfig, BusDataHistoryItem, BusDataRelease
-from services.app_settings import is_shuttle_delay_enabled, is_taxi_enabled, is_weather_enabled
+from services.app_settings import (
+    is_ai_enabled,
+    is_shuttle_delay_enabled,
+    is_taxi_enabled,
+    is_weather_enabled,
+)
 from services.city_bus_data import KIND_STATIC, KIND_TIMETABLE, get_effective_release, list_public_history
 
 
@@ -41,6 +46,7 @@ def get_app_config(response: Response, db: Session = Depends(get_db)):
         bus_data=build_bus_data_config(db),
         shuttle_delay_report_enabled=is_shuttle_delay_enabled(db),
         weather_enabled=is_weather_enabled(db),
+        ai_enabled=is_ai_enabled(db),
     )
 
 

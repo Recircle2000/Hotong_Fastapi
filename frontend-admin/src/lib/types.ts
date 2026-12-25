@@ -88,6 +88,8 @@ export interface AdminShuttleSkipProneStop {
   end: string;
 }
 
+export type AdminAiAppCheckMode = "off" | "monitor" | "enforce";
+
 export interface AdminAppSettings {
   taxi_enabled: boolean;
   taxi_updated_at: string | null;
@@ -95,6 +97,32 @@ export interface AdminAppSettings {
   shuttle_delay_min_reporters: number;
   shuttle_skip_prone_stops: AdminShuttleSkipProneStop[];
   weather_enabled: boolean;
+  ai_enabled: boolean;
+  ai_monthly_budget_krw: number;
+  ai_daily_device_limit: number;
+  ai_app_check_mode: AdminAiAppCheckMode;
+}
+
+export interface AdminAiSettingsUpdatePayload {
+  ai_enabled?: boolean;
+  ai_monthly_budget_krw?: number;
+  ai_daily_device_limit?: number;
+  ai_app_check_mode?: AdminAiAppCheckMode;
+}
+
+export interface AdminAiUsage {
+  year_month: string;
+  request_count: number;
+  cache_hit_count: number;
+  input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+  estimated_cost_krw: number;
+  monthly_budget_krw: number;
+  remaining_budget_krw: number;
+  ai_enabled: boolean;
+  ai_app_check_mode: AdminAiAppCheckMode;
+  updated_at: string | null;
 }
 
 export type TaxiLocationCategory = "campus" | "station" | "terminal" | "other";
@@ -200,4 +228,47 @@ export interface AdminTaxiReportDetail extends AdminTaxiReport {
   sanction_id: number | null;
   target_sanctions: AdminTaxiSanction[];
   suggested_level: TaxiSanctionLevel;
+}
+
+export type AdminAiGuideCategory =
+  | "shuttle_fare"
+  | "boarding_rules"
+  | "academic_calendar"
+  | "shuttle_policy"
+  | "city_bus_guide"
+  | "transfer_guide"
+  | "app_guide";
+
+export interface AdminAiGuide {
+  id: number;
+  category: AdminAiGuideCategory;
+  title: string;
+  keywords: string[];
+  content: string;
+  is_active: boolean;
+  sort_order: number;
+  valid_from: string | null;
+  valid_until: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface AdminAiGuidePayload {
+  category: AdminAiGuideCategory;
+  title: string;
+  keywords: string[];
+  content: string;
+  is_active: boolean;
+  sort_order: number;
+  valid_from: string | null;
+  valid_until: string | null;
+}
+
+export interface AdminAiGuideMiss {
+  id: number;
+  query: string;
+  topic: AdminAiGuideCategory | null;
+  count: number;
+  first_seen_at: string;
+  last_seen_at: string;
 }

@@ -1,0 +1,987 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+from collections.abc import AsyncIterator, Callable
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from schemas.ai import (
+    AiChatRequest,
+    AiChatResponse,
+    AiClarificationPayload,
+    AiThoughtStepPayload,
+    AiUsagePayload,
+)
+from services.ai_cache import (
+    build_public_cache_key,
+    get_cached_ai_response,
+    is_cacheable_result,
+    set_cached_ai_response,
+)
+from services.ai_gemini import (
+    GEMINI_SYSTEM_INSTRUCTION,
+    GeminiRestClient,
+    get_gemini_model,
+    select_tool_declarations,
+)
+from services.ai_guard import record_ai_usage
+from services.ai_guides import load_active_guides_or_empty, record_guide_miss
+from services.ai_light import (
+    LIGHT_SYSTEM_INSTRUCTION,
+    build_light_prompt,
+    can_answer_with_defaults,
+    should_stop_for_clarification,
+)
+from services.ai_time_parser import build_turn_date_time_hint, format_hm, weekday_korean
+from services.ai_tools import (
+    ToolExecutionResult,
+    format_guides_answer,
+    has_selected_condition,
+    run_ask_user,
+    run_get_campus_guide,
+    run_get_city_bus,
+    run_get_notices,
+    run_get_shuttle,
+    run_get_subway,
+    run_get_weather,
+    verify_answer_against_cards,
+    verify_answer_against_guides,
+    off_day_notes,
+)
+from services.weather_kma import KST
+
+
+logger = logging.getLogger(__name__)
+
+MAX_TOOL_ROUNDS = 3
+
+_TOOL_LABELS: dict[str, str] = {
+    "get_shuttle": "셔틀 시간표 확인",
+    "get_city_bus": "시내버스 정보 확인",
+    "get_subway": "1호선 지하철 시간표 확인",
+    "get_weather": "캠퍼스 날씨 확인",
+    "get_notices": "공지사항 확인",
+    "get_campus_guide": "호통 안내 정보 확인",
+    "ask_user": "질문 내용 확인",
+}
+
+_TOOL_RUNNING_LABELS: dict[str, str] = {
+    "get_shuttle": "셔틀 시간표 확인 중",
+    "get_city_bus": "시내버스 정보 확인 중",
+    "get_subway": "1호선 지하철 시간표 확인 중",
+    "get_weather": "캠퍼스 날씨 확인 중",
+    "get_notices": "공지사항 확인 중",
+    "get_campus_guide": "호통 안내 정보 확인 중",
+    "ask_user": "질문 내용 확인 중",
+}
+
+
+_ANY_CARD_MARKER_RE = re.compile(r"\[\[card:([a-z0-9_]+)\]\]", re.IGNORECASE)
+
+
+def _card_slot_name(card: dict[str, Any]) -> str:
+    ctype = str(card.get("type") or "")
+    if ctype in ("shuttle_journey", "shuttle_departures"):
+        return "shuttle"
+    return ctype
+
+
+def _strip_invalid_card_markers(text: str, cards: list[dict[str, Any]]) -> str:
+    """실제 카드가 없는 슬롯이나 모델이 지어낸 [[card:...]] 마커를 제거한다."""
+    valid_slots = {_card_slot_name(c) for c in cards}
+
+    def _replace(match: re.Match[str]) -> str:
+        slot = match.group(1).lower()
+        return match.group(0) if slot in valid_slots else ""
+
+    cleaned = _ANY_CARD_MARKER_RE.sub(_replace, text)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
+def _card_identity_key(card: dict[str, Any]) -> str:
+    """같은 타입이라도 목적지·캠퍼스·역이 다른 카드(예: 천안역 셔틀 vs 천안아산역 셔틀)는 공존시킨다."""
+    ctype = str(card.get("type") or "")
+    if ctype == "shuttle_journey":
+        return f"{ctype}:{card.get('origin')}:{card.get('destination')}:{card.get('dateLabel')}"
+    if ctype == "shuttle_departures":
+        return f"{ctype}:{card.get('campus')}:{card.get('dateLabel')}"
+    if ctype == "city_bus":
+        return (
+            f"{ctype}:{card.get('campus')}:{card.get('destinationFilter') or ''}:"
+            f"{bool(card.get('isHeadingToCampus'))}:{card.get('referenceStopName') or ''}"
+        )
+    if ctype == "subway":
+        return f"{ctype}:{card.get('stationName')}:{card.get('dayType')}"
+    if ctype == "weather":
+        return f"{ctype}:{card.get('campus')}:{card.get('targetLabel') or ''}"
+    if ctype == "notices":
+        return f"{ctype}:{card.get('keyword') or ''}"
+    if ctype == "shuttle_stations":
+        return f"{ctype}:{card.get('query') or 'all'}"
+    return ctype
+
+
+def _debug_telemetry_allowed() -> bool:
+    return (os.getenv("AI_DEBUG_TELEMETRY") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _build_user_turn_prompt(req: AiChatRequest, now: datetime) -> str:
+    dt = now.astimezone(KST)
+    header_lines = [
+        f"[Now: {dt.strftime('%Y-%m-%d')}({weekday_korean(dt.weekday())}) "
+        f"{format_hm(dt)} | Campus: {req.campus}]"
+    ]
+    if req.recent_context:
+        header_lines.append(f"[RecentShown: {req.recent_context}]")
+    header = "\n".join(header_lines)
+    hint = build_turn_date_time_hint(req.message, dt)
+    if hint:
+        return f"{header}\n{req.message}\n({hint})"
+    return f"{header}\n{req.message}"
+
+
+def _ask_user_allowed(req: AiChatRequest) -> bool:
+    """방금 되물었거나 선택 조건이 붙은 질문에는 연달아 되묻지 않는다.
+
+    역질문으로 끝난 턴은 앱이 답변을 남기지 않아 히스토리가 사용자 메시지로 끝난다.
+    """
+    just_asked = bool(req.history) and req.history[-1].role == "user"
+    return not just_asked and not has_selected_condition(req.message)
+
+
+def _guide_day_notes(db: Session, req: AiChatRequest, tool_name: str, now: datetime) -> str:
+    """안내 본문에는 날짜별 사실이 없으므로, 이어지는 질문이면 대화 속 날짜의 공휴일 여부를 덧붙인다."""
+    if tool_name != "get_campus_guide" or not req.history:
+        return ""
+    text = "\n".join([req.recent_context or "", req.history[-1].text])
+    return off_day_notes(db, text, now.astimezone(KST).date())
+
+
+def _model_call_args(
+    *,
+    contents: list[dict[str, Any]],
+    tool_declarations: list[dict[str, Any]],
+    is_final_round: bool,
+    light_prompt: str | None,
+) -> dict[str, Any]:
+    """light_prompt가 있으면 도구 없이 요약 정보(이어지는 질문이면 최근 대화 몇 줄 포함)만 보내는 가벼운 호출로 바꾼다."""
+    if light_prompt is not None:
+        return {
+            "contents": [{"role": "user", "parts": [{"text": light_prompt}]}],
+            "tool_declarations": [],
+            "system_instruction": LIGHT_SYSTEM_INSTRUCTION,
+        }
+    return {
+        "contents": contents,
+        "tool_declarations": tool_declarations,
+        "disable_tool_calling": is_final_round,
+    }
+
+
+# 안내를 찾았지만 물어본 내용이 본문에 없을 때 모델이 쓰는 표현(시스템 프롬프트의 고정 문구와 그 변형)
+_NOT_COVERED_RE = re.compile(
+    r"확인된\s*(?:안내|정보|바)[가는]?\s*없"
+    r"|(?:정보|안내)(?:에|에는|에서는)?\s*(?:따로\s*|구체적으로\s*)?"
+    r"(?:없|포함되어\s*있지\s*않|명시되어\s*있지\s*않|나와\s*있지\s*않)"
+)
+
+
+def _unanswered_guide_calls(
+    calls: list[tuple[dict[str, Any], ToolExecutionResult]],
+    final_text: str,
+    *,
+    only_guides: bool,
+) -> list[dict[str, Any]]:
+    """맞는 안내가 없었거나, 있어도 본문에 답이 없던 안내 호출의 인자를 반환한다."""
+    faq_calls = [(args, res) for args, res in calls if res.payload.get("mode") == "faq"]
+    not_covered = only_guides and bool(_NOT_COVERED_RE.search(final_text))
+    return [args for args, res in faq_calls if not res.guides or not_covered]
+
+
+def _finalize_answer(
+    *,
+    req: AiChatRequest,
+    raw_text: str,
+    cards: list[dict[str, Any]],
+    tool_runs: list[tuple[str, ToolExecutionResult]],
+) -> tuple[str, bool, str | None]:
+    """카드 마커를 정리하고 답변을 카드 또는 안내 본문과 대조한다."""
+    faq_only = bool(tool_runs) and not cards and all(
+        name == "get_campus_guide" and result.payload.get("mode") == "faq"
+        for name, result in tool_runs
+    )
+    if not faq_only:
+        fallback = (
+            "정보를 확인했어요. 아래 카드를 참고해 주세요."
+            if cards
+            else "답변을 만들지 못했어요. 조금 다르게 다시 물어봐 주세요."
+        )
+        answer = _strip_invalid_card_markers(raw_text or fallback, cards)
+        return verify_answer_against_cards(answer, cards)
+
+    guides = list({g.id: g for _, result in tool_runs for g in result.guides}.values())
+    answer = _strip_invalid_card_markers(raw_text, cards)
+    if not answer:
+        return format_guides_answer(guides), False, None
+    return verify_answer_against_guides(
+        answer,
+        guides,
+        question=req.message,
+        context_text="\n".join([req.recent_context or "", *(h.text for h in req.history)]),
+    )
+
+
+def _build_debug_input(
+    tool_declarations: list[dict[str, Any]],
+    turn_prompt: str,
+    light_prompt: str | None,
+) -> str:
+    text = (
+        f"=== SYSTEM INSTRUCTION ===\n{GEMINI_SYSTEM_INSTRUCTION}\n\n"
+        f"=== REGISTERED TOOLS ({len(tool_declarations)}) ===\n"
+        + ", ".join(t["name"] for t in tool_declarations)
+        + f"\n\n=== USER TURN PROMPT ===\n{turn_prompt}"
+    )
+    if light_prompt is not None:
+        text += (
+            f"\n\n=== LIGHT SYSTEM INSTRUCTION ===\n{LIGHT_SYSTEM_INSTRUCTION}"
+            f"\n\n=== LIGHT PROMPT ===\n{light_prompt}"
+        )
+    return text
+
+
+async def _execute_tool(
+    *,
+    db: Session,
+    tool_name: str,
+    args: dict[str, Any],
+    default_campus: str,
+    user_message: str,
+    now: datetime,
+    allow_ask: bool = False,
+) -> ToolExecutionResult:
+    if tool_name == "ask_user":
+        return run_ask_user(
+            args=args,
+            user_message=user_message,
+            allowed=allow_ask and not can_answer_with_defaults(user_message),
+        )
+    if tool_name == "get_shuttle":
+        return run_get_shuttle(
+            db=db,
+            args=args,
+            default_campus=default_campus,
+            user_message=user_message,
+            now=now,
+        )
+    if tool_name == "get_city_bus":
+        return await run_get_city_bus(
+            db=db,
+            args=args,
+            default_campus=default_campus,
+            user_message=user_message,
+            now=now,
+        )
+    if tool_name == "get_subway":
+        return run_get_subway(
+            db=db,
+            args=args,
+            default_campus=default_campus,
+            user_message=user_message,
+            now=now,
+        )
+    if tool_name == "get_weather":
+        return run_get_weather(
+            db=db,
+            args=args,
+            default_campus=default_campus,
+            user_message=user_message,
+            now=now,
+        )
+    if tool_name == "get_notices":
+        return run_get_notices(
+            db=db,
+            args=args,
+            now=now,
+        )
+    if tool_name == "get_campus_guide":
+        return run_get_campus_guide(
+            db=db,
+            args=args,
+            user_message=user_message,
+            now=now,
+        )
+    return ToolExecutionResult(
+        payload={"error": f"Unknown tool: {tool_name}"},
+        detail="알 수 없는 도구",
+    )
+
+
+async def run_ai_chat_turn(
+    *,
+    db: Session,
+    req: AiChatRequest,
+    gemini_client: GeminiRestClient | None = None,
+    now: datetime | None = None,
+) -> AiChatResponse:
+    """서버 주도 호통 AI 1턴 실행: 공용 캐시 -> Gemini 3.1 Flash-Lite + 내부 도구 루프 -> 검증 -> 정산."""
+    current_now = (now or datetime.now(KST)).astimezone(KST)
+    include_debug = req.include_debug and _debug_telemetry_allowed()
+
+    # 1) 전교생 공용 캐시 확인 (단순 날씨 / 최신 공지)
+    cache_key, cache_ttl = build_public_cache_key(
+        db=db,
+        message=req.message,
+        history_len=len(req.history),
+        campus=req.campus,
+        now=current_now,
+        recent_context=req.recent_context,
+    )
+    cached = get_cached_ai_response(cache_key)
+    if cached is not None:
+        record_ai_usage(
+            db,
+            input_tokens=0,
+            cached_input_tokens=0,
+            output_tokens=0,
+            cache_hit=True,
+            now=current_now,
+        )
+        return AiChatResponse(
+            text=str(cached.get("text") or ""),
+            cards=list(cached.get("cards") or []),
+            clarification=None,
+            steps=[
+                AiThoughtStepPayload(
+                    id="cache_hit",
+                    label="공용 캐시에서 즉시 응답",
+                    status="done",
+                    elapsed_ms=0,
+                    is_tool=False,
+                )
+            ],
+            usage=AiUsagePayload(
+                input_tokens=0,
+                cached_input_tokens=0,
+                output_tokens=0,
+                total_tokens=0,
+                estimated_cost_krw=0.0,
+                cache_hit=True,
+                model=str(cached.get("model") or get_gemini_model()),
+            ),
+        )
+
+    client = gemini_client or GeminiRestClient()
+    turn_prompt = _build_user_turn_prompt(req, current_now)
+    ask_allowed = _ask_user_allowed(req)
+    tool_declarations = select_tool_declarations(
+        req.message,
+        has_history=bool(req.history),
+        guides=load_active_guides_or_empty(db, current_now),
+        allow_ask=ask_allowed,
+    )
+
+    # 2) 대화 히스토리(최근 3턴, 텍스트만) + 현재 턴 조립
+    contents: list[dict[str, Any]] = []
+    for h in req.history[-6:]:
+        role = "model" if h.role == "assistant" else "user"
+        contents.append({"role": role, "parts": [{"text": h.text}]})
+    contents.append({"role": "user", "parts": [{"text": turn_prompt}]})
+
+    cards: list[dict[str, Any]] = []
+    clarification_dict: dict[str, Any] | None = None
+    steps: list[AiThoughtStepPayload] = []
+
+    total_in = 0
+    total_cached_in = 0
+    total_out = 0
+    model_used = client.model
+    final_raw_text = ""
+    tool_seq = 0
+    light_prompt: str | None = None
+    tool_runs: list[tuple[str, ToolExecutionResult]] = []
+    guide_calls: list[tuple[dict[str, Any], ToolExecutionResult]] = []
+    usage_recorded = False
+    turn_cost_krw = 0.0
+
+    # 3) Gemini <-> 내부 도구 루프 (최대 MAX_TOOL_ROUNDS)
+    # 마지막 라운드에서도 tools 스키마는 유지하고 functionCallingConfig.mode="NONE"으로
+    # 호출해야 Vertex AI가 기존 functionCall 이력을 참고해 정상 텍스트 답변을 생성한다.
+    try:
+        for round_idx in range(MAX_TOOL_ROUNDS + 1):
+            is_final_round = round_idx >= MAX_TOOL_ROUNDS
+            # 외부 LLM 응답 대기 동안 DB 커넥션을 점유하지 않도록 먼저 반납한다.
+            db.rollback()
+            res = await client.generate(
+                **_model_call_args(
+                    contents=contents,
+                    tool_declarations=tool_declarations,
+                    is_final_round=is_final_round,
+                    light_prompt=light_prompt,
+                )
+            )
+            total_in += res.input_tokens
+            total_cached_in += res.cached_input_tokens
+            total_out += res.output_tokens
+            model_used = res.model
+
+            if not res.function_calls:
+                final_raw_text = res.text
+                break
+
+            # 모델의 functionCall 파트를 그대로 히스토리에 추가
+            contents.append({"role": "model", "parts": res.raw_model_parts})
+
+            response_parts: list[dict[str, Any]] = []
+            for fc in res.function_calls:
+                tool_seq += 1
+                t0 = time.monotonic()
+                try:
+                    exec_res = await _execute_tool(
+                        db=db,
+                        tool_name=fc.name,
+                        args=fc.args,
+                        default_campus=req.campus,
+                        user_message=req.message,
+                        now=current_now,
+                        allow_ask=ask_allowed and round_idx == 0 and len(res.function_calls) == 1,
+                    )
+                    status_val = "failed" if exec_res.payload.get("error") else "done"
+                except Exception:
+                    db.rollback()
+                    logger.exception("Server AI tool %s failed", fc.name)
+                    exec_res = ToolExecutionResult(
+                        payload={"error": "도구 조회 중 일시적인 오류가 발생했습니다."},
+                        detail="일시적인 조회 오류가 발생했어요",
+                    )
+                    status_val = "failed"
+                elapsed_ms = int((time.monotonic() - t0) * 1000)
+                if fc.name != "ask_user":
+                    tool_runs.append((fc.name, exec_res))
+                if fc.name == "get_campus_guide":
+                    guide_calls.append((fc.args, exec_res))
+
+                if exec_res.card is not None:
+                    card_key = _card_identity_key(exec_res.card)
+                    cards = [c for c in cards if _card_identity_key(c) != card_key]
+                    cards.append(exec_res.card)
+                if exec_res.clarification is not None:
+                    clarification_dict = exec_res.clarification
+
+                steps.append(
+                    AiThoughtStepPayload(
+                        id=f"tool_{tool_seq}",
+                        label=_TOOL_LABELS.get(fc.name, f"{fc.name} 확인"),
+                        status=status_val,
+                        detail=exec_res.detail,
+                        elapsed_ms=elapsed_ms,
+                        is_tool=True,
+                        debug_input=(
+                            f"{fc.name}({json.dumps(fc.args, ensure_ascii=False)})"
+                            if include_debug
+                            else None
+                        ),
+                        debug_output=(
+                            json.dumps(exec_res.payload, ensure_ascii=False, indent=2)
+                            if include_debug
+                            else None
+                        ),
+                    )
+                )
+                fn_response: dict[str, Any] = {
+                    "name": fc.name,
+                    "response": {"result": exec_res.payload},
+                }
+                if fc.call_id:
+                    fn_response["id"] = fc.call_id
+                response_parts.append({"functionResponse": fn_response})
+
+            contents.append({"role": "user", "parts": response_parts})
+
+            if len(res.function_calls) == 1 and not cards and should_stop_for_clarification(
+                message=req.message,
+                tool_name=fc.name,
+                result=exec_res,
+            ):
+                break
+            if round_idx == 0 and len(res.function_calls) == 1:
+                light_prompt = build_light_prompt(
+                    message=req.message,
+                    tool_name=fc.name,
+                    result=exec_res,
+                    now=current_now,
+                    history=req.history,
+                    recent_context=req.recent_context,
+                    day_notes=_guide_day_notes(db, req, fc.name, current_now),
+                )
+
+        # 4) 역질문 전용 처리 또는 시각·정류장 교차 검증
+        clarification_model: AiClarificationPayload | None = None
+        if clarification_dict is not None:
+            clarification_model = AiClarificationPayload.model_validate(clarification_dict)
+
+        if clarification_model is not None and not cards:
+            final_text = clarification_model.question
+            corrected = False
+            correction_reason = None
+        else:
+            final_text, corrected, correction_reason = _finalize_answer(
+                req=req,
+                raw_text=final_raw_text,
+                cards=cards,
+                tool_runs=tool_runs,
+            )
+
+        if include_debug:
+            debug_in = _build_debug_input(tool_declarations, turn_prompt, light_prompt)
+            debug_out = (
+                f"[교정: {correction_reason}]\n원본: {final_raw_text}\n교정: {final_text}"
+                if corrected
+                else final_raw_text
+            )
+            steps.append(
+                AiThoughtStepPayload(
+                    id="compose_answer",
+                    label="답변 정리 완료",
+                    status="done",
+                    is_tool=False,
+                    debug_input=debug_in,
+                    debug_output=debug_out,
+                )
+            )
+
+        # 5) 월간 사용량 DB 정산
+        turn_cost_krw = record_ai_usage(
+            db,
+            input_tokens=total_in,
+            cached_input_tokens=total_cached_in,
+            output_tokens=total_out,
+            cache_hit=False,
+            now=current_now,
+        )
+        usage_recorded = True
+        for miss_args in _unanswered_guide_calls(guide_calls, final_text, only_guides=len(guide_calls) == len(tool_runs)):
+            record_guide_miss(
+                db, query=miss_args.get("query"), topic=miss_args.get("topic"), now=current_now
+            )
+    finally:
+        if not usage_recorded and (total_in > 0 or total_cached_in > 0 or total_out > 0):
+            try:
+                record_ai_usage(
+                    db,
+                    input_tokens=total_in,
+                    cached_input_tokens=total_cached_in,
+                    output_tokens=total_out,
+                    cache_hit=False,
+                    now=current_now,
+                )
+            except Exception:
+                db.rollback()
+                logger.exception("Failed to record partial AI usage in run_ai_chat_turn")
+
+    # 6) 공용 캐시 저장 (실행한 도구와 결과가 캐시 주제와 맞고 실패·역질문이 없을 때만)
+    has_failed_step = any(s.status == "failed" for s in steps)
+    if (
+        cache_key
+        and cache_ttl > 0
+        and final_text
+        and is_cacheable_result(cache_key, tool_runs, cards)
+        and clarification_model is None
+        and not has_failed_step
+    ):
+        set_cached_ai_response(
+            cache_key,
+            {"text": final_text, "cards": cards, "model": model_used},
+            ttl=cache_ttl,
+        )
+
+    return AiChatResponse(
+        text=final_text,
+        cards=cards,
+        clarification=clarification_model,
+        steps=steps,
+        usage=AiUsagePayload(
+            input_tokens=total_in,
+            cached_input_tokens=total_cached_in,
+            output_tokens=total_out,
+            total_tokens=total_in + total_out,
+            estimated_cost_krw=round(turn_cost_krw, 4),
+            cache_hit=False,
+            model=model_used,
+        ),
+    )
+
+
+async def stream_ai_chat_turn(
+    *,
+    db: Session,
+    req: AiChatRequest,
+    gemini_client: GeminiRestClient | None = None,
+    quota_provider: Callable[[], dict[str, int]] | None = None,
+    now: datetime | None = None,
+) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+    """서버 주도 호통 AI 1턴 SSE 스트리밍: 도구 진행 단계·카드·답변 텍스트를 실시간 전송한다."""
+    current_now = (now or datetime.now(KST)).astimezone(KST)
+    include_debug = req.include_debug and _debug_telemetry_allowed()
+
+    # 1) 전교생 공용 캐시 확인
+    cache_key, cache_ttl = build_public_cache_key(
+        db=db,
+        message=req.message,
+        history_len=len(req.history),
+        campus=req.campus,
+        now=current_now,
+        recent_context=req.recent_context,
+    )
+    cached = get_cached_ai_response(cache_key)
+    if cached is not None:
+        record_ai_usage(
+            db,
+            input_tokens=0,
+            cached_input_tokens=0,
+            output_tokens=0,
+            cache_hit=True,
+            now=current_now,
+        )
+        yield (
+            "step",
+            {
+                "id": "cache_hit",
+                "label": "공용 캐시에서 즉시 응답",
+                "status": "done",
+                "elapsed_ms": 0,
+                "is_tool": False,
+            },
+        )
+        for card in list(cached.get("cards") or []):
+            yield ("card", card)
+        cached_text = str(cached.get("text") or "")
+        if cached_text:
+            yield ("delta", {"text": cached_text})
+        yield (
+            "done",
+            {
+                "text": cached_text,
+                "corrected": False,
+                "usage": {
+                    "input_tokens": 0,
+                    "cached_input_tokens": 0,
+                    "output_tokens": 0,
+                    "total_tokens": 0,
+                    "estimated_cost_krw": 0.0,
+                    "cache_hit": True,
+                    "model": str(cached.get("model") or get_gemini_model()),
+                },
+                "quota": quota_provider() if quota_provider else None,
+                "fallback_hint": "none",
+            },
+        )
+        return
+
+    client = gemini_client or GeminiRestClient()
+    turn_prompt = _build_user_turn_prompt(req, current_now)
+    ask_allowed = _ask_user_allowed(req)
+    tool_declarations = select_tool_declarations(
+        req.message,
+        has_history=bool(req.history),
+        guides=load_active_guides_or_empty(db, current_now),
+        allow_ask=ask_allowed,
+    )
+
+    contents: list[dict[str, Any]] = []
+    for h in req.history[-6:]:
+        role = "model" if h.role == "assistant" else "user"
+        contents.append({"role": role, "parts": [{"text": h.text}]})
+    contents.append({"role": "user", "parts": [{"text": turn_prompt}]})
+
+    cards: list[dict[str, Any]] = []
+    clarification_dict: dict[str, Any] | None = None
+    steps: list[AiThoughtStepPayload] = []
+
+    total_in = 0
+    total_cached_in = 0
+    total_out = 0
+    model_used = client.model
+    final_raw_text = ""
+    tool_seq = 0
+    light_prompt: str | None = None
+    tool_runs: list[tuple[str, ToolExecutionResult]] = []
+    guide_calls: list[tuple[dict[str, Any], ToolExecutionResult]] = []
+    streamed_any_delta = False
+    usage_recorded = False
+    turn_cost_krw = 0.0
+    round_in_flight = False
+    pending_in = 0
+    pending_cached = 0
+    pending_out = 0
+    pending_est_in = 0
+    pending_delta_chars = 0
+
+    # 2) Gemini 스트리밍 <-> 내부 도구 루프
+    try:
+        for round_idx in range(MAX_TOOL_ROUNDS + 1):
+            is_final_round = round_idx >= MAX_TOOL_ROUNDS
+            res = None
+            call_args = _model_call_args(
+                contents=contents,
+                tool_declarations=tool_declarations,
+                is_final_round=is_final_round,
+                light_prompt=light_prompt,
+            )
+            # 스트림이 중간에 끊겨 usageMetadata를 못 받아도 최소 입력 토큰을 추정 정산한다.
+            approx_chars = len(json.dumps(call_args.get("contents") or [], ensure_ascii=False))
+            approx_chars += len(str(call_args.get("system_instruction") or ""))
+            approx_chars += len(json.dumps(call_args.get("tool_declarations") or [], ensure_ascii=False))
+            round_in_flight = True
+            pending_in = 0
+            pending_cached = 0
+            pending_out = 0
+            pending_est_in = max(1, approx_chars // 2)
+            pending_delta_chars = 0
+            # 외부 LLM 응답 대기 동안 DB 커넥션을 점유하지 않도록 먼저 반납한다.
+            db.rollback()
+            async for ev_type, ev_val in client.generate_stream(**call_args):
+                if ev_type == "delta":
+                    streamed_any_delta = True
+                    pending_delta_chars += len(str(ev_val or ""))
+                    yield ("delta", {"text": ev_val})
+                elif ev_type == "usage":
+                    u_in, u_cached, u_out = ev_val
+                    pending_in = max(pending_in, int(u_in or 0))
+                    pending_cached = max(pending_cached, int(u_cached or 0))
+                    pending_out = max(pending_out, int(u_out or 0))
+                elif ev_type == "result":
+                    res = ev_val
+
+            round_in_flight = False
+            if res is None:
+                break
+
+            total_in += res.input_tokens
+            total_cached_in += res.cached_input_tokens
+            total_out += res.output_tokens
+            model_used = res.model
+
+            if not res.function_calls:
+                final_raw_text = res.text
+                break
+
+            contents.append({"role": "model", "parts": res.raw_model_parts})
+
+            response_parts: list[dict[str, Any]] = []
+            for fc in res.function_calls:
+                tool_seq += 1
+                step_id = f"tool_{tool_seq}"
+                running_label = _TOOL_RUNNING_LABELS.get(fc.name, f"{fc.name} 확인 중")
+                yield (
+                    "step",
+                    {
+                        "id": step_id,
+                        "label": running_label,
+                        "status": "running",
+                        "is_tool": True,
+                        "debug_input": (
+                            f"{fc.name}({json.dumps(fc.args, ensure_ascii=False)})"
+                            if include_debug
+                            else None
+                        ),
+                    },
+                )
+
+                t0 = time.monotonic()
+                try:
+                    exec_res = await _execute_tool(
+                        db=db,
+                        tool_name=fc.name,
+                        args=fc.args,
+                        default_campus=req.campus,
+                        user_message=req.message,
+                        now=current_now,
+                        allow_ask=ask_allowed and round_idx == 0 and len(res.function_calls) == 1,
+                    )
+                    status_val = "failed" if exec_res.payload.get("error") else "done"
+                except Exception:
+                    db.rollback()
+                    logger.exception("Server AI tool %s failed", fc.name)
+                    exec_res = ToolExecutionResult(
+                        payload={"error": "도구 조회 중 일시적인 오류가 발생했습니다."},
+                        detail="일시적인 조회 오류가 발생했어요",
+                    )
+                    status_val = "failed"
+                elapsed_ms = int((time.monotonic() - t0) * 1000)
+                if fc.name != "ask_user":
+                    tool_runs.append((fc.name, exec_res))
+                if fc.name == "get_campus_guide":
+                    guide_calls.append((fc.args, exec_res))
+
+                if exec_res.card is not None:
+                    card_key = _card_identity_key(exec_res.card)
+                    cards = [c for c in cards if _card_identity_key(c) != card_key]
+                    cards.append(exec_res.card)
+                    yield ("card", exec_res.card)
+                if exec_res.clarification is not None:
+                    clarification_dict = exec_res.clarification
+                    yield ("clarification", exec_res.clarification)
+
+                done_step = AiThoughtStepPayload(
+                    id=step_id,
+                    label=_TOOL_LABELS.get(fc.name, f"{fc.name} 확인"),
+                    status=status_val,
+                    detail=exec_res.detail,
+                    elapsed_ms=elapsed_ms,
+                    is_tool=True,
+                    debug_input=(
+                        f"{fc.name}({json.dumps(fc.args, ensure_ascii=False)})"
+                        if include_debug
+                        else None
+                    ),
+                    debug_output=(
+                        json.dumps(exec_res.payload, ensure_ascii=False, indent=2)
+                        if include_debug
+                        else None
+                    ),
+                )
+                steps.append(done_step)
+                yield ("step", done_step.model_dump())
+
+                fn_response: dict[str, Any] = {
+                    "name": fc.name,
+                    "response": {"result": exec_res.payload},
+                }
+                if fc.call_id:
+                    fn_response["id"] = fc.call_id
+                response_parts.append({"functionResponse": fn_response})
+
+            contents.append({"role": "user", "parts": response_parts})
+
+            if len(res.function_calls) == 1 and not cards and should_stop_for_clarification(
+                message=req.message,
+                tool_name=fc.name,
+                result=exec_res,
+            ):
+                break
+            if round_idx == 0 and len(res.function_calls) == 1:
+                light_prompt = build_light_prompt(
+                    message=req.message,
+                    tool_name=fc.name,
+                    result=exec_res,
+                    now=current_now,
+                    history=req.history,
+                    recent_context=req.recent_context,
+                    day_notes=_guide_day_notes(db, req, fc.name, current_now),
+                )
+
+        # 3) 역질문 처리 또는 시각 교차 검증
+        clarification_model: AiClarificationPayload | None = None
+        if clarification_dict is not None:
+            clarification_model = AiClarificationPayload.model_validate(clarification_dict)
+
+        if clarification_model is not None and not cards:
+            final_text = clarification_model.question
+            corrected = True
+            correction_reason = None
+            if not streamed_any_delta:
+                yield ("delta", {"text": final_text})
+        else:
+            final_text, corrected, correction_reason = _finalize_answer(
+                req=req,
+                raw_text=final_raw_text,
+                cards=cards,
+                tool_runs=tool_runs,
+            )
+            if not streamed_any_delta and final_text:
+                yield ("delta", {"text": final_text})
+
+        if include_debug:
+            debug_in = _build_debug_input(tool_declarations, turn_prompt, light_prompt)
+            debug_out = (
+                f"[교정: {correction_reason}]\n원본: {final_raw_text}\n교정: {final_text}"
+                if corrected
+                else final_raw_text
+            )
+            yield (
+                "step",
+                {
+                    "id": "compose_answer",
+                    "label": "답변 정리 완료",
+                    "status": "done",
+                    "is_tool": False,
+                    "debug_input": debug_in,
+                    "debug_output": debug_out,
+                },
+            )
+
+        # 4) 월간 사용량 DB 정산
+        turn_cost_krw = record_ai_usage(
+            db,
+            input_tokens=total_in,
+            cached_input_tokens=total_cached_in,
+            output_tokens=total_out,
+            cache_hit=False,
+            now=current_now,
+        )
+        usage_recorded = True
+        for miss_args in _unanswered_guide_calls(guide_calls, final_text, only_guides=len(guide_calls) == len(tool_runs)):
+            record_guide_miss(
+                db, query=miss_args.get("query"), topic=miss_args.get("topic"), now=current_now
+            )
+    finally:
+        if not usage_recorded:
+            if round_in_flight:
+                total_in += pending_in if pending_in > 0 else pending_est_in
+                total_cached_in += pending_cached
+                total_out += pending_out if pending_out > 0 else (pending_delta_chars // 2)
+            if total_in > 0 or total_cached_in > 0 or total_out > 0:
+                try:
+                    record_ai_usage(
+                        db,
+                        input_tokens=total_in,
+                        cached_input_tokens=total_cached_in,
+                        output_tokens=total_out,
+                        cache_hit=False,
+                        now=current_now,
+                    )
+                except Exception:
+                    db.rollback()
+                    logger.exception("Failed to record partial AI usage in stream_ai_chat_turn")
+
+    # 5) 공용 캐시 저장 (실행한 도구와 결과가 캐시 주제와 맞고 실패·역질문이 없을 때만)
+    has_failed_step = any(s.status == "failed" for s in steps)
+    if (
+        cache_key
+        and cache_ttl > 0
+        and final_text
+        and is_cacheable_result(cache_key, tool_runs, cards)
+        and clarification_model is None
+        and not has_failed_step
+    ):
+        set_cached_ai_response(
+            cache_key,
+            {"text": final_text, "cards": cards, "model": model_used},
+            ttl=cache_ttl,
+        )
+
+    yield (
+        "done",
+        {
+            "text": final_text,
+            "corrected": bool(corrected),
+            "usage": {
+                "input_tokens": total_in,
+                "cached_input_tokens": total_cached_in,
+                "output_tokens": total_out,
+                "total_tokens": total_in + total_out,
+                "estimated_cost_krw": round(turn_cost_krw, 4),
+                "cache_hit": False,
+                "model": model_used,
+            },
+            "quota": quota_provider() if quota_provider else None,
+            "fallback_hint": "none",
+        },
+    )
