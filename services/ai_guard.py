@@ -147,6 +147,63 @@ def _incr_counter(key: str, ttl_seconds: int) -> int:
         return new_val
 
 
+def _decr_counter(key: str) -> None:
+    if redis_available() and redis_client is not None:
+        try:
+            new_val = int(redis_client.decr(key))
+            if new_val < 0:
+                redis_client.set(key, 0)
+            return
+        except Exception as exc:
+            logger.warning("Redis rate limit decr fallback to memory for %s: %s", key, exc)
+
+    now = time.monotonic()
+    with _mem_rl_lock:
+        current = _mem_rl_buckets.get(key)
+        if current is None or current[1] <= now:
+            return
+        _mem_rl_buckets[key] = (max(0, current[0] - 1), current[1])
+
+
+def _get_counter(key: str) -> int:
+    if redis_available() and redis_client is not None:
+        try:
+            raw = redis_client.get(key)
+            return max(0, int(raw)) if raw is not None else 0
+        except Exception as exc:
+            logger.warning("Redis rate limit read fallback to memory for %s: %s", key, exc)
+
+    now = time.monotonic()
+    with _mem_rl_lock:
+        current = _mem_rl_buckets.get(key)
+        if current is None or current[1] <= now:
+            return 0
+        return max(0, int(current[0]))
+
+
+def resolve_device_key(install_id: str | None, client_ip: str) -> str:
+    safe_ip = (client_ip or "unknown").strip()[:64]
+    return (install_id or f"ip:{safe_ip}").strip()[:128]
+
+
+def get_device_daily_quota(
+    db: Session,
+    *,
+    install_id: str | None,
+    client_ip: str,
+    now: datetime | None = None,
+) -> tuple[int, int, int]:
+    """기기의 오늘 일일 호출 한도·사용 횟수·남은 횟수를 반환한다 (카운터 미증가)."""
+    dt = (now or datetime.now(KST)).astimezone(KST)
+    day_bucket = dt.strftime("%Y%m%d")
+    device_key = resolve_device_key(install_id, client_ip)
+    daily_limit = get_ai_daily_device_limit(db)
+    raw_used = _get_counter(f"ai:rl:dev_d:{device_key}:{day_bucket}")
+    daily_used = min(raw_used, daily_limit)
+    daily_remaining = max(0, daily_limit - raw_used)
+    return daily_limit, daily_used, daily_remaining
+
+
 def check_rate_limits(
     *,
     db: Session,
@@ -164,6 +221,7 @@ def check_rate_limits(
     ip_per_min = _env_int("AI_IP_PER_MINUTE_LIMIT", DEFAULT_IP_PER_MINUTE_LIMIT)
     ip_per_hour = _env_int("AI_IP_PER_HOUR_LIMIT", DEFAULT_IP_PER_HOUR_LIMIT)
 
+    dev_d_key = f"ai:rl:dev_d:{device_key}:{day_bucket}"
     if _incr_counter(f"ai:rl:dev_m:{device_key}:{minute_bucket}", 90) > dev_per_min:
         raise AiGuardError(
             status_code=429,
@@ -172,7 +230,7 @@ def check_rate_limits(
             fallback_hint="on_device",
         )
 
-    if _incr_counter(f"ai:rl:dev_d:{device_key}:{day_bucket}", 90000) > dev_per_day:
+    if _get_counter(dev_d_key) >= dev_per_day:
         raise AiGuardError(
             status_code=429,
             code="daily_limit_exceeded",
@@ -193,6 +251,15 @@ def check_rate_limits(
             status_code=429,
             code="ip_rate_limit_exceeded",
             message="현재 네트워크에서 AI 요청이 집중되고 있어요. 잠시 후 다시 시도해 주세요.",
+            fallback_hint="on_device",
+        )
+
+    if _incr_counter(dev_d_key, 90000) > dev_per_day:
+        _decr_counter(dev_d_key)
+        raise AiGuardError(
+            status_code=429,
+            code="daily_limit_exceeded",
+            message=f"오늘 AI 질문 한도({dev_per_day}회)를 모두 사용했어요. 내일 다시 이용해 주세요.",
             fallback_hint="on_device",
         )
 
@@ -363,5 +430,5 @@ async def check_ai_access(
     check_monthly_budget(db, now=now)
 
     safe_ip = (client_ip or "unknown").strip()[:64]
-    device_key = (install_id or f"ip:{safe_ip}").strip()[:128]
+    device_key = resolve_device_key(install_id, safe_ip)
     check_rate_limits(db=db, device_key=device_key, client_ip=safe_ip, now=now)

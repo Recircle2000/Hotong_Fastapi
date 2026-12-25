@@ -38,4 +38,11 @@ export const navGroups = [
     label: "날씨",
     items: [{ path: "/weather", label: "운영 설정" }],
   },
+  {
+    label: "호통 AI",
+    items: [
+      { path: "/ai", label: "운영 설정·사용량" },
+      { path: "/ai/guides", label: "안내·FAQ 관리" },
+    ],
+  },
 ] as const;

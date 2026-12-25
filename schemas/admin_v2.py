@@ -1,8 +1,8 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class AdminLoginRequest(BaseModel):
@@ -425,3 +425,72 @@ class AdminCityBusStopsCompareResponse(BaseModel):
     reordered: bool
     # 교체할 때 PUT /routes/{key}/stops로 그대로 올리는 응답 원문
     fetched: dict[str, Any]
+
+
+AdminAiGuideCategory = Literal[
+    "shuttle_fare",
+    "boarding_rules",
+    "academic_calendar",
+    "shuttle_policy",
+    "city_bus_guide",
+    "transfer_guide",
+    "app_guide",
+]
+
+
+class AdminAiGuidePayload(BaseModel):
+    category: AdminAiGuideCategory
+    title: str = Field(..., min_length=1, max_length=120)
+    keywords: list[str] = Field(default_factory=list, max_length=30)
+    content: str = Field(default="", max_length=2000)
+    is_active: bool = True
+    sort_order: int = Field(default=0, ge=0, le=10000)
+    # 노출 기간(KST 날짜, 양 끝 포함). null이면 제한 없음.
+    valid_from: date | None = None
+    valid_until: date | None = None
+
+    @model_validator(mode="after")
+    def check_valid_period(self) -> "AdminAiGuidePayload":
+        if self.valid_from and self.valid_until and self.valid_until < self.valid_from:
+            raise ValueError("종료일은 시작일과 같거나 늦어야 합니다.")
+        return self
+
+    @field_validator("title")
+    @classmethod
+    def strip_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("title is empty")
+        return cleaned
+
+    @field_validator("keywords")
+    @classmethod
+    def normalize_keywords(cls, value: list[str]) -> list[str]:
+        out: list[str] = []
+        for item in value:
+            cleaned = item.strip()
+            if cleaned and cleaned not in out:
+                out.append(cleaned)
+        return out
+
+    @field_validator("content")
+    @classmethod
+    def strip_content(cls, value: str) -> str:
+        return value.strip()
+
+
+class AdminAiGuideResponse(AdminAiGuidePayload):
+    id: int
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class AdminAiGuideMissResponse(BaseModel):
+    """등록된 안내가 없어 답하지 못한 검색어."""
+
+    id: int
+    query: str
+    topic: str | None = None
+    count: int
+    first_seen_at: datetime
+    last_seen_at: datetime

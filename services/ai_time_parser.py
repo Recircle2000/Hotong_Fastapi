@@ -124,11 +124,19 @@ def parse_korean_clock(
     # HH:mm 또는 HH:mm:ss
     m_colon = re.search(r"(?:(오전|오후|아침|저녁|밤|새벽|낮)\s*)?(\d{1,2})\s*:\s*(\d{2})(?::(\d{2}))?", text)
     if m_colon:
-        h = _infer_hour(
-            int(m_colon.group(2)),
-            m_colon.group(1),
-            now=now,
-            infer_campus_am_pm=infer_campus_am_pm,
+        period = m_colon.group(1)
+        hour_str = m_colon.group(2)
+        # "05:16"처럼 앞자리 0이 붙은 24시간 표기는 오후로 뒤집지 않는다.
+        is_explicit_24h = period is None and len(hour_str) == 2 and hour_str.startswith("0")
+        h = (
+            int(hour_str)
+            if is_explicit_24h
+            else _infer_hour(
+                int(hour_str),
+                period,
+                now=now,
+                infer_campus_am_pm=infer_campus_am_pm,
+            )
         )
         minute = int(m_colon.group(3))
         if h is not None and 0 <= minute <= 59:
@@ -171,12 +179,17 @@ def parse_korean_clock(
 
 
 def parse_korean_duration_minutes(text: str) -> int | None:
+    if re.search(r"(?:^|[^가-힣0-9])반\s*시간", text):
+        return 30
     m_full = re.search(r"(\d{1,2})\s*시간(?:\s*(반|(\d{1,2})\s*분))?", text)
     if m_full:
         hours = int(m_full.group(1))
         extra = 30 if m_full.group(2) == "반" else (int(m_full.group(3)) if m_full.group(3) else 0)
         return hours * 60 + extra
-    m_word_h = re.search(r"(한|두|세|네)\s*시간(?:\s*(반|(\d{1,2})\s*분))?", text)
+    m_word_h = re.search(
+        r"(열두|열한|열|아홉|여덟|일곱|여섯|다섯|네|세|두|한)\s*시간(?:\s*(반|(\d{1,2})\s*분))?",
+        text,
+    )
     if m_word_h:
         hours = KOREAN_HOUR_WORD_MAP[m_word_h.group(1)]
         extra = 30 if m_word_h.group(2) == "반" else (int(m_word_h.group(3)) if m_word_h.group(3) else 0)
@@ -256,9 +269,9 @@ def parse_shuttle_constraints(user_message: str, now: datetime) -> ShuttleQueryC
 
     # 의도 판별
     intent = "next"
-    if re.search(r"막차|마지막\s*(?:차|셔틀|버스)|제일\s*늦은", user_message):
+    if re.search(r"막차|마지막\s*(?:차|셔틀|버스|지하철|전철|열차)|제일\s*늦은", user_message):
         intent = "last"
-    elif re.search(r"첫차|첫\s*(?:차|셔틀|버스)|제일\s*빠른\s*첫", user_message):
+    elif re.search(r"첫차|첫\s*(?:차|셔틀|버스|지하철|전철|열차)|제일\s*빠른\s*첫", user_message):
         intent = "first"
     elif re.search(r"전체|다\s*알려|모두|전부|몇\s*대|몇\s*편|시간표\s*전부", user_message):
         intent = "list"
@@ -287,15 +300,15 @@ def parse_shuttle_constraints(user_message: str, now: datetime) -> ShuttleQueryC
             after_time = format_hm(after_dt)
             offset_minutes = dur
 
-    # 2) "15분 걸리는데", "75분 수업 끝나고", "30분 뒤에"
+    # 2) "15분 걸리는데", "75분 수업 끝나고", "5시간 뒤에 수업 끝나는데", "다섯 시간 반 후"
     if after_time is None and is_today:
         m_rel = re.search(
-            r"((?:\d{1,2}\s*시간(?:\s*(?:반|\d{1,2}\s*분))?)|(?:(?:한|두|세|네)\s*시간(?:\s*(?:반|\d{1,2}\s*분))?)|(?:\d{1,3}\s*분))\s*(?:정도\s*)?(?:걸리|소요|뒤|후|있다가|수업\s*끝나|강의\s*끝나)",
+            r"(반\s*시간|(?:\d{1,2}\s*시간(?:\s*(?:반|\d{1,2}\s*분))?)|(?:(?:열두|열한|열|아홉|여덟|일곱|여섯|다섯|네|세|두|한)\s*시간(?:\s*(?:반|\d{1,2}\s*분))?)|(?:\d{1,3}\s*분))\s*(?:정도|쯤|가량)?\s*(?:짜리\s*)?(?:(?:수업|강의|시험|회의|점심|밥|준비)\s*)?(?:걸리|걸려|소요|뒤|후|있다가|끝나고|끝나면|마치고|나가|출발)",
             user_message,
         )
         if m_rel:
             dur = parse_korean_duration_minutes(m_rel.group(1))
-            if dur and 1 <= dur <= 360:
+            if dur and 1 <= dur <= 720:
                 after_time = format_hm(now + timedelta(minutes=dur))
                 offset_minutes = dur
 

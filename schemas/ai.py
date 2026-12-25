@@ -34,6 +34,7 @@ class AiChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=300)
     history: list[AiHistoryMessage] = Field(default_factory=list, max_length=8)
     campus: Literal["아산", "천안"] = "아산"
+    recent_context: str | None = Field(default=None, max_length=320)
     install_id: str | None = Field(default=None, max_length=128)
     include_debug: bool = False
 
@@ -44,6 +45,14 @@ class AiChatRequest(BaseModel):
         if not cleaned:
             raise ValueError("message is empty")
         return cleaned
+
+    @field_validator("recent_context")
+    @classmethod
+    def strip_recent_context(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = " ".join(value.split()).strip()
+        return cleaned or None
 
     @field_validator("install_id")
     @classmethod
@@ -90,10 +99,17 @@ class AiUsagePayload(BaseModel):
     model: str = ""
 
 
+class AiQuotaPayload(BaseModel):
+    daily_limit: int
+    daily_used: int
+    daily_remaining: int
+
+
 class AiChatResponse(BaseModel):
     text: str
     cards: list[dict[str, Any]] = Field(default_factory=list)
     clarification: AiClarificationPayload | None = None
     steps: list[AiThoughtStepPayload] = Field(default_factory=list)
     usage: AiUsagePayload = Field(default_factory=AiUsagePayload)
+    quota: AiQuotaPayload | None = None
     fallback_hint: Literal["none", "on_device"] = "none"

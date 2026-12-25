@@ -15,8 +15,11 @@ from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from database import get_db
-from models import AiMonthlyUsage, User
+from models import AiGuide, AiGuideMiss, AiMonthlyUsage, User
 from schemas.admin_v2 import (
+    AdminAiGuideMissResponse,
+    AdminAiGuidePayload,
+    AdminAiGuideResponse,
     AdminAiUsageResponse,
     AdminAppSettingsResponse,
     AdminAppSettingsUpdateRequest,
@@ -760,3 +763,141 @@ def revoke_admin_taxi_sanction(
         return serialize_admin_sanctions(db, [sanction])[0]
     except TaxiServiceError as exc:
         raise_taxi_admin_error(exc)
+
+
+def _serialize_admin_ai_guide(row: AiGuide) -> AdminAiGuideResponse:
+    return AdminAiGuideResponse(
+        id=row.id,
+        category=row.category,
+        title=row.title,
+        keywords=list(row.keywords or []),
+        content=row.content or "",
+        is_active=bool(row.is_active),
+        sort_order=int(row.sort_order or 0),
+        valid_from=row.valid_from,
+        valid_until=row.valid_until,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+@router.get("/ai/guides", response_model=list[AdminAiGuideResponse])
+def list_admin_ai_guides(
+    category: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    is_active: bool | None = Query(default=None),
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    query = db.query(AiGuide)
+    if category and category != "all":
+        query = query.filter(AiGuide.category == category)
+    if is_active is not None:
+        query = query.filter(AiGuide.is_active.is_(is_active))
+    rows = query.order_by(AiGuide.sort_order.asc(), AiGuide.id.asc()).all()
+    if q and q.strip():
+        needle = q.strip().lower()
+        rows = [
+            r
+            for r in rows
+            if needle in (r.title or "").lower()
+            or needle in (r.content or "").lower()
+            or any(needle in str(k).lower() for k in (r.keywords or []))
+        ]
+    return [_serialize_admin_ai_guide(r) for r in rows]
+
+
+@router.post("/ai/guides", response_model=AdminAiGuideResponse, status_code=status.HTTP_201_CREATED)
+def create_admin_ai_guide(
+    payload: AdminAiGuidePayload,
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    effective_active = payload.is_active if payload.content else False
+    row = AiGuide(
+        category=payload.category,
+        title=payload.title,
+        keywords=payload.keywords,
+        content=payload.content,
+        is_active=effective_active,
+        sort_order=payload.sort_order,
+        valid_from=payload.valid_from,
+        valid_until=payload.valid_until,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return _serialize_admin_ai_guide(row)
+
+
+@router.put("/ai/guides/{guide_id}", response_model=AdminAiGuideResponse)
+def update_admin_ai_guide(
+    guide_id: int,
+    payload: AdminAiGuidePayload,
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    row = db.get(AiGuide, guide_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="안내 항목을 찾을 수 없습니다.")
+    row.category = payload.category
+    row.title = payload.title
+    row.keywords = payload.keywords
+    row.content = payload.content
+    row.is_active = payload.is_active if payload.content else False
+    row.sort_order = payload.sort_order
+    row.valid_from = payload.valid_from
+    row.valid_until = payload.valid_until
+    db.commit()
+    db.refresh(row)
+    return _serialize_admin_ai_guide(row)
+
+
+@router.delete("/ai/guides/{guide_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_admin_ai_guide(
+    guide_id: int,
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    row = db.get(AiGuide, guide_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="안내 항목을 찾을 수 없습니다.")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/ai/guide-misses", response_model=list[AdminAiGuideMissResponse])
+def list_admin_ai_guide_misses(
+    limit: int = Query(default=50, ge=1, le=200),
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    """등록된 안내가 없어 답하지 못한 검색어를 많이 나온 순서로 반환한다."""
+    del current_admin
+    rows = (
+        db.query(AiGuideMiss)
+        .order_by(AiGuideMiss.count.desc(), AiGuideMiss.last_seen_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [AdminAiGuideMissResponse.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.delete("/ai/guide-misses/{miss_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_admin_ai_guide_miss(
+    miss_id: int,
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    row = db.get(AiGuideMiss, miss_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="검색어를 찾을 수 없습니다.")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
