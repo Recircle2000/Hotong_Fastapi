@@ -26,6 +26,7 @@ from services.ai_cache import (
 )
 from services.ai_gemini import (
     GEMINI_SYSTEM_INSTRUCTION,
+    GeminiClientError,
     GeminiRestClient,
     get_gemini_model,
     select_tool_declarations,
