@@ -2035,6 +2035,7 @@ class TestAiServer(unittest.TestCase):
         res_holiday = run_get_subway(
             db=self.db,
             args={"station": "아산", "dayType": "평일"},
+            default_campus="아산",
             user_message="아산역 지하철 첫차",
             now=kst("2026-12-25T05:00:00"),
         )
@@ -2044,6 +2045,7 @@ class TestAiServer(unittest.TestCase):
         res_explicit = run_get_subway(
             db=self.db,
             args={"station": "아산", "dayType": "평일"},
+            default_campus="아산",
             user_message="평일 지하철 첫차 몇 시야",
             now=kst("2026-12-26T05:00:00"),
         )
