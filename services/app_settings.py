@@ -119,6 +119,62 @@ def set_weather_enabled(db: Session, enabled: bool, *, admin_id: int | None) -> 
     return _set_setting(db, WEATHER_ENABLED_KEY, bool(enabled), admin_id=admin_id)
 
 
+AI_ENABLED_KEY = "ai_enabled"
+AI_MONTHLY_BUDGET_KRW_KEY = "ai_monthly_budget_krw"
+AI_DAILY_DEVICE_LIMIT_KEY = "ai_daily_device_limit"
+AI_APP_CHECK_MODE_KEY = "ai_app_check_mode"
+
+DEFAULT_AI_MONTHLY_BUDGET_KRW = 12000
+DEFAULT_AI_DAILY_DEVICE_LIMIT = 30
+DEFAULT_AI_APP_CHECK_MODE = "monitor"
+VALID_AI_APP_CHECK_MODES = ("off", "monitor", "enforce")
+
+
+def is_ai_enabled(db: Session) -> bool:
+    """호통 AI 서버 API 제공 여부. 운영 전 기본은 꺼짐."""
+    return bool(_get_setting(db, AI_ENABLED_KEY, False))
+
+
+def set_ai_enabled(db: Session, enabled: bool, *, admin_id: int | None) -> AppSetting:
+    return _set_setting(db, AI_ENABLED_KEY, bool(enabled), admin_id=admin_id)
+
+
+def get_ai_monthly_budget_krw(db: Session) -> int:
+    value = _get_setting(db, AI_MONTHLY_BUDGET_KRW_KEY, DEFAULT_AI_MONTHLY_BUDGET_KRW)
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return DEFAULT_AI_MONTHLY_BUDGET_KRW
+
+
+def set_ai_monthly_budget_krw(db: Session, value: int, *, admin_id: int | None) -> AppSetting:
+    return _set_setting(db, AI_MONTHLY_BUDGET_KRW_KEY, max(0, int(value)), admin_id=admin_id)
+
+
+def get_ai_daily_device_limit(db: Session) -> int:
+    value = _get_setting(db, AI_DAILY_DEVICE_LIMIT_KEY, DEFAULT_AI_DAILY_DEVICE_LIMIT)
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return DEFAULT_AI_DAILY_DEVICE_LIMIT
+
+
+def set_ai_daily_device_limit(db: Session, value: int, *, admin_id: int | None) -> AppSetting:
+    return _set_setting(db, AI_DAILY_DEVICE_LIMIT_KEY, max(1, int(value)), admin_id=admin_id)
+
+
+def get_ai_app_check_mode(db: Session) -> str:
+    value = str(_get_setting(db, AI_APP_CHECK_MODE_KEY, DEFAULT_AI_APP_CHECK_MODE)).strip().lower()
+    return value if value in VALID_AI_APP_CHECK_MODES else DEFAULT_AI_APP_CHECK_MODE
+
+
+def set_ai_app_check_mode(db: Session, mode: str, *, admin_id: int | None) -> AppSetting:
+    normalized = mode.strip().lower()
+    if normalized not in VALID_AI_APP_CHECK_MODES:
+        raise ValueError(f"Unsupported AI App Check mode: {mode}")
+    return _set_setting(db, AI_APP_CHECK_MODE_KEY, normalized, admin_id=admin_id)
+
+
 def get_taxi_setting_updated_at(db: Session) -> datetime | None:
     row = db.get(AppSetting, TAXI_ENABLED_KEY)
     return None if row is None else row.updated_at

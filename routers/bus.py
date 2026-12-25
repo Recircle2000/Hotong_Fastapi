@@ -117,6 +117,9 @@ BUS_TIMETABLE_RECHECK_SECONDS = 3600
 # DB를 못 읽었을 때 다시 시도하는 간격 (초)
 BUS_TIMETABLE_RETRY_SECONDS = 60
 
+# false면 외부 API로 위치를 갱신하지 않는다. 로컬 도커에서 운영과 같은 API 키를 쓰지 않으려고 둔다.
+BUS_LOCATION_REFRESH_ENABLED = os.getenv("BUS_LOCATION_REFRESH_ENABLED", "true").strip().lower() not in {"0", "false", "no", "off"}
+
 # 외부 API는 매분 초반에 2~5초씩 늦어질 때가 있어 기본값(5초)보다 넉넉히 기다린다.
 BUS_API_TIMEOUT = httpx.Timeout(8.0, connect=3.0)
 
@@ -593,6 +596,9 @@ async def fetch_bus_data(
         log_context: Optional[BusSyncLogContext] = None,
 ) -> Optional[List[dict]]:
     global bus_http_client
+    if not BUS_LOCATION_REFRESH_ENABLED:
+        return None
+
     # 해당 노선을 체크해야 하는지 확인
     if route_should_check is None:
         route_should_check = should_check_route(route_name)
@@ -830,7 +836,11 @@ bus_cache_task: Optional[asyncio.Task] = None
 # main.py lifespan에서 호출한다.
 async def startup_event():
     global bus_cache_task
-    
+
+    if not BUS_LOCATION_REFRESH_ENABLED:
+        print("시내버스 위치 갱신 꺼짐 (BUS_LOCATION_REFRESH_ENABLED=false)")
+        return
+
     # 백그라운드 작업 시작 (중복 실행 방지)
     if bus_cache_task is None or bus_cache_task.done():
         bus_cache_task = asyncio.create_task(update_bus_cache())

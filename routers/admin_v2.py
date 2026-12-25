@@ -15,8 +15,12 @@ from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from database import get_db
-from models import User
+from models import AiGuide, AiGuideMiss, AiMonthlyUsage, User
 from schemas.admin_v2 import (
+    AdminAiGuideMissResponse,
+    AdminAiGuidePayload,
+    AdminAiGuideResponse,
+    AdminAiUsageResponse,
     AdminAppSettingsResponse,
     AdminAppSettingsUpdateRequest,
     AdminEmergencyNoticePayload,
@@ -102,18 +106,28 @@ from services.admin_shuttle_station import (
 from services.shuttle_timetable import build_admin_shuttle_timetable
 from utils.redis_client import delete_pattern
 from services.app_settings import (
+    get_ai_app_check_mode,
+    get_ai_daily_device_limit,
+    get_ai_monthly_budget_krw,
     get_shuttle_delay_min_reporters,
     get_shuttle_skip_prone_stops,
     get_taxi_setting_updated_at,
+    is_ai_enabled,
     is_shuttle_delay_enabled,
     is_taxi_enabled,
     is_weather_enabled,
+    set_ai_app_check_mode,
+    set_ai_daily_device_limit,
+    set_ai_enabled,
+    set_ai_monthly_budget_krw,
     set_shuttle_delay_enabled,
     set_shuttle_delay_min_reporters,
     set_shuttle_skip_prone_stops,
     set_taxi_enabled,
     set_weather_enabled,
 )
+from services.weather_kma import KST
+from datetime import datetime
 from services.shuttle_delay import invalidate_shuttle_delay_cache
 from services.taxi import TaxiServiceError, cancel_party
 from utils.taxi_realtime import publish_message, publish_party_updated
@@ -452,6 +466,10 @@ def serialize_app_settings(db: Session) -> AdminAppSettingsResponse:
         shuttle_delay_min_reporters=get_shuttle_delay_min_reporters(db),
         shuttle_skip_prone_stops=get_shuttle_skip_prone_stops(db),
         weather_enabled=is_weather_enabled(db),
+        ai_enabled=is_ai_enabled(db),
+        ai_monthly_budget_krw=get_ai_monthly_budget_krw(db),
+        ai_daily_device_limit=get_ai_daily_device_limit(db),
+        ai_app_check_mode=get_ai_app_check_mode(db),
     )
 
 
@@ -484,9 +502,44 @@ def update_admin_app_settings(
         )
     if payload.weather_enabled is not None:
         set_weather_enabled(db, payload.weather_enabled, admin_id=current_admin.id)
+    if payload.ai_enabled is not None:
+        set_ai_enabled(db, payload.ai_enabled, admin_id=current_admin.id)
+    if payload.ai_monthly_budget_krw is not None:
+        set_ai_monthly_budget_krw(db, payload.ai_monthly_budget_krw, admin_id=current_admin.id)
+    if payload.ai_daily_device_limit is not None:
+        set_ai_daily_device_limit(db, payload.ai_daily_device_limit, admin_id=current_admin.id)
+    if payload.ai_app_check_mode is not None:
+        set_ai_app_check_mode(db, payload.ai_app_check_mode, admin_id=current_admin.id)
     # 셔틀 지연 계산 결과는 설정에 따라 달라지므로 캐시를 비운다.
     invalidate_shuttle_delay_cache()
     return serialize_app_settings(db)
+
+
+@router.get("/ai/usage", response_model=AdminAiUsageResponse)
+def get_admin_ai_usage(
+    year_month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    target_month = year_month or datetime.now(KST).strftime("%Y-%m")
+    budget = get_ai_monthly_budget_krw(db)
+    row = db.get(AiMonthlyUsage, target_month)
+    cost = 0 if row is None else int(row.estimated_cost_krw or 0)
+    return AdminAiUsageResponse(
+        year_month=target_month,
+        request_count=0 if row is None else int(row.request_count or 0),
+        cache_hit_count=0 if row is None else int(row.cache_hit_count or 0),
+        input_tokens=0 if row is None else int(row.input_tokens or 0),
+        cached_input_tokens=0 if row is None else int(row.cached_input_tokens or 0),
+        output_tokens=0 if row is None else int(row.output_tokens or 0),
+        estimated_cost_krw=cost,
+        monthly_budget_krw=budget,
+        remaining_budget_krw=max(0, budget - cost),
+        ai_enabled=is_ai_enabled(db),
+        ai_app_check_mode=get_ai_app_check_mode(db),
+        updated_at=None if row is None else row.updated_at,
+    )
 
 
 def raise_taxi_admin_error(exc: TaxiServiceError) -> None:
@@ -710,3 +763,141 @@ def revoke_admin_taxi_sanction(
         return serialize_admin_sanctions(db, [sanction])[0]
     except TaxiServiceError as exc:
         raise_taxi_admin_error(exc)
+
+
+def _serialize_admin_ai_guide(row: AiGuide) -> AdminAiGuideResponse:
+    return AdminAiGuideResponse(
+        id=row.id,
+        category=row.category,
+        title=row.title,
+        keywords=list(row.keywords or []),
+        content=row.content or "",
+        is_active=bool(row.is_active),
+        sort_order=int(row.sort_order or 0),
+        valid_from=row.valid_from,
+        valid_until=row.valid_until,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+@router.get("/ai/guides", response_model=list[AdminAiGuideResponse])
+def list_admin_ai_guides(
+    category: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    is_active: bool | None = Query(default=None),
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    query = db.query(AiGuide)
+    if category and category != "all":
+        query = query.filter(AiGuide.category == category)
+    if is_active is not None:
+        query = query.filter(AiGuide.is_active.is_(is_active))
+    rows = query.order_by(AiGuide.sort_order.asc(), AiGuide.id.asc()).all()
+    if q and q.strip():
+        needle = q.strip().lower()
+        rows = [
+            r
+            for r in rows
+            if needle in (r.title or "").lower()
+            or needle in (r.content or "").lower()
+            or any(needle in str(k).lower() for k in (r.keywords or []))
+        ]
+    return [_serialize_admin_ai_guide(r) for r in rows]
+
+
+@router.post("/ai/guides", response_model=AdminAiGuideResponse, status_code=status.HTTP_201_CREATED)
+def create_admin_ai_guide(
+    payload: AdminAiGuidePayload,
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    effective_active = payload.is_active if payload.content else False
+    row = AiGuide(
+        category=payload.category,
+        title=payload.title,
+        keywords=payload.keywords,
+        content=payload.content,
+        is_active=effective_active,
+        sort_order=payload.sort_order,
+        valid_from=payload.valid_from,
+        valid_until=payload.valid_until,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return _serialize_admin_ai_guide(row)
+
+
+@router.put("/ai/guides/{guide_id}", response_model=AdminAiGuideResponse)
+def update_admin_ai_guide(
+    guide_id: int,
+    payload: AdminAiGuidePayload,
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    row = db.get(AiGuide, guide_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="안내 항목을 찾을 수 없습니다.")
+    row.category = payload.category
+    row.title = payload.title
+    row.keywords = payload.keywords
+    row.content = payload.content
+    row.is_active = payload.is_active if payload.content else False
+    row.sort_order = payload.sort_order
+    row.valid_from = payload.valid_from
+    row.valid_until = payload.valid_until
+    db.commit()
+    db.refresh(row)
+    return _serialize_admin_ai_guide(row)
+
+
+@router.delete("/ai/guides/{guide_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_admin_ai_guide(
+    guide_id: int,
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    row = db.get(AiGuide, guide_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="안내 항목을 찾을 수 없습니다.")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/ai/guide-misses", response_model=list[AdminAiGuideMissResponse])
+def list_admin_ai_guide_misses(
+    limit: int = Query(default=50, ge=1, le=200),
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    """등록된 안내가 없어 답하지 못한 검색어를 많이 나온 순서로 반환한다."""
+    del current_admin
+    rows = (
+        db.query(AiGuideMiss)
+        .order_by(AiGuideMiss.count.desc(), AiGuideMiss.last_seen_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [AdminAiGuideMissResponse.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.delete("/ai/guide-misses/{miss_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_admin_ai_guide_miss(
+    miss_id: int,
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    row = db.get(AiGuideMiss, miss_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="검색어를 찾을 수 없습니다.")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

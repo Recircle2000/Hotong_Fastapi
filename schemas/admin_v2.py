@@ -1,8 +1,8 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class AdminLoginRequest(BaseModel):
@@ -130,6 +130,9 @@ class AdminShuttleSkipProneStop(BaseModel):
     end: str = Field(..., pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
+AdminAiAppCheckMode = Literal["off", "monitor", "enforce"]
+
+
 class AdminAppSettingsResponse(BaseModel):
     taxi_enabled: bool
     taxi_updated_at: datetime | None = None
@@ -137,6 +140,10 @@ class AdminAppSettingsResponse(BaseModel):
     shuttle_delay_min_reporters: int = 2
     shuttle_skip_prone_stops: list[AdminShuttleSkipProneStop] = []
     weather_enabled: bool = False
+    ai_enabled: bool = False
+    ai_monthly_budget_krw: int = 12000
+    ai_daily_device_limit: int = 30
+    ai_app_check_mode: AdminAiAppCheckMode = "monitor"
 
 
 class AdminAppSettingsUpdateRequest(BaseModel):
@@ -146,6 +153,25 @@ class AdminAppSettingsUpdateRequest(BaseModel):
     shuttle_delay_min_reporters: int | None = Field(default=None, ge=1, le=10)
     shuttle_skip_prone_stops: list[AdminShuttleSkipProneStop] | None = None
     weather_enabled: bool | None = None
+    ai_enabled: bool | None = None
+    ai_monthly_budget_krw: int | None = Field(default=None, ge=0, le=1000000)
+    ai_daily_device_limit: int | None = Field(default=None, ge=1, le=1000)
+    ai_app_check_mode: AdminAiAppCheckMode | None = None
+
+
+class AdminAiUsageResponse(BaseModel):
+    year_month: str
+    request_count: int = 0
+    cache_hit_count: int = 0
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    output_tokens: int = 0
+    estimated_cost_krw: int = 0
+    monthly_budget_krw: int = 12000
+    remaining_budget_krw: int = 12000
+    ai_enabled: bool = False
+    ai_app_check_mode: AdminAiAppCheckMode = "monitor"
+    updated_at: datetime | None = None
 
 
 class AdminTaxiPartyCancelRequest(BaseModel):
@@ -399,3 +425,72 @@ class AdminCityBusStopsCompareResponse(BaseModel):
     reordered: bool
     # 교체할 때 PUT /routes/{key}/stops로 그대로 올리는 응답 원문
     fetched: dict[str, Any]
+
+
+AdminAiGuideCategory = Literal[
+    "shuttle_fare",
+    "boarding_rules",
+    "academic_calendar",
+    "shuttle_policy",
+    "city_bus_guide",
+    "transfer_guide",
+    "app_guide",
+]
+
+
+class AdminAiGuidePayload(BaseModel):
+    category: AdminAiGuideCategory
+    title: str = Field(..., min_length=1, max_length=120)
+    keywords: list[str] = Field(default_factory=list, max_length=30)
+    content: str = Field(default="", max_length=2000)
+    is_active: bool = True
+    sort_order: int = Field(default=0, ge=0, le=10000)
+    # 노출 기간(KST 날짜, 양 끝 포함). null이면 제한 없음.
+    valid_from: date | None = None
+    valid_until: date | None = None
+
+    @model_validator(mode="after")
+    def check_valid_period(self) -> "AdminAiGuidePayload":
+        if self.valid_from and self.valid_until and self.valid_until < self.valid_from:
+            raise ValueError("종료일은 시작일과 같거나 늦어야 합니다.")
+        return self
+
+    @field_validator("title")
+    @classmethod
+    def strip_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("title is empty")
+        return cleaned
+
+    @field_validator("keywords")
+    @classmethod
+    def normalize_keywords(cls, value: list[str]) -> list[str]:
+        out: list[str] = []
+        for item in value:
+            cleaned = item.strip()
+            if cleaned and cleaned not in out:
+                out.append(cleaned)
+        return out
+
+    @field_validator("content")
+    @classmethod
+    def strip_content(cls, value: str) -> str:
+        return value.strip()
+
+
+class AdminAiGuideResponse(AdminAiGuidePayload):
+    id: int
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class AdminAiGuideMissResponse(BaseModel):
+    """등록된 안내가 없어 답하지 못한 검색어."""
+
+    id: int
+    query: str
+    topic: str | None = None
+    count: int
+    first_seen_at: datetime
+    last_seen_at: datetime

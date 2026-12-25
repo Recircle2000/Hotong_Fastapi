@@ -33,6 +33,8 @@ services:
       TZ: Asia/Seoul
       REDIS_HOST: redis
       REDIS_ENABLED: ${REDIS_ENABLED:-true}
+      # 로컬에서는 시내버스 위치를 외부 API로 갱신하지 않는다.
+      BUS_LOCATION_REFRESH_ENABLED: ${BUS_LOCATION_REFRESH_ENABLED:-false}
     logging:
       driver: json-file
       options:
@@ -50,5 +52,23 @@ services:
     environment:
       TZ: Asia/Seoul
 
+  # 관리자 대시보드 v2 개발 서버 (http://localhost:5173/admin-v2/). 소스를 고치면 바로 반영된다.
+  admin:
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm ci --no-audit --no-fund && npm run dev"
+    ports:
+      - "5173:5173"
+    depends_on:
+      - api
+    volumes:
+      - ./frontend-admin:/app
+      # 호스트(macOS)의 node_modules를 덮어 리눅스용 네이티브 모듈을 따로 둔다.
+      - admin-node-modules:/app/node_modules
+    environment:
+      TZ: Asia/Seoul
+      ADMIN_API_PROXY_TARGET: http://api:8000
+
 volumes:
-  redis-data: 
+  redis-data:
+  admin-node-modules:
