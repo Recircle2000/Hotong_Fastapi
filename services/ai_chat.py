@@ -717,6 +717,7 @@ async def stream_ai_chat_turn(
     usage_recorded = False
     turn_cost_krw = 0.0
     round_in_flight = False
+    round_rejected_before_output = False
     pending_in = 0
     pending_cached = 0
     pending_out = 0
@@ -739,6 +740,7 @@ async def stream_ai_chat_turn(
             approx_chars += len(str(call_args.get("system_instruction") or ""))
             approx_chars += len(json.dumps(call_args.get("tool_declarations") or [], ensure_ascii=False))
             round_in_flight = True
+            round_rejected_before_output = False
             pending_in = 0
             pending_cached = 0
             pending_out = 0
@@ -746,18 +748,30 @@ async def stream_ai_chat_turn(
             pending_delta_chars = 0
             # 외부 LLM 응답 대기 동안 DB 커넥션을 점유하지 않도록 먼저 반납한다.
             db.rollback()
-            async for ev_type, ev_val in client.generate_stream(**call_args):
-                if ev_type == "delta":
-                    streamed_any_delta = True
-                    pending_delta_chars += len(str(ev_val or ""))
-                    yield ("delta", {"text": ev_val})
-                elif ev_type == "usage":
-                    u_in, u_cached, u_out = ev_val
-                    pending_in = max(pending_in, int(u_in or 0))
-                    pending_cached = max(pending_cached, int(u_cached or 0))
-                    pending_out = max(pending_out, int(u_out or 0))
-                elif ev_type == "result":
-                    res = ev_val
+            try:
+                async for ev_type, ev_val in client.generate_stream(**call_args):
+                    if ev_type == "delta":
+                        streamed_any_delta = True
+                        pending_delta_chars += len(str(ev_val or ""))
+                        yield ("delta", {"text": ev_val})
+                    elif ev_type == "usage":
+                        u_in, u_cached, u_out = ev_val
+                        pending_in = max(pending_in, int(u_in or 0))
+                        pending_cached = max(pending_cached, int(u_cached or 0))
+                        pending_out = max(pending_out, int(u_out or 0))
+                    elif ev_type == "result":
+                        res = ev_val
+            except GeminiClientError as exc:
+                # 429/502 등으로 응답·토큰을 하나도 받기 전에 거절된 경우는 과금되지 않았으므로 추정하지 않는다.
+                if (
+                    exc.status_code in (429, 502)
+                    and pending_delta_chars == 0
+                    and pending_in == 0
+                    and pending_cached == 0
+                    and pending_out == 0
+                ):
+                    round_rejected_before_output = True
+                raise
 
             round_in_flight = False
             if res is None:
@@ -933,7 +947,7 @@ async def stream_ai_chat_turn(
             )
     finally:
         if not usage_recorded:
-            if round_in_flight:
+            if round_in_flight and not round_rejected_before_output:
                 total_in += pending_in if pending_in > 0 else pending_est_in
                 total_cached_in += pending_cached
                 total_out += pending_out if pending_out > 0 else (pending_delta_chars // 2)

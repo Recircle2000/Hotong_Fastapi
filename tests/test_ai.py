@@ -2127,6 +2127,93 @@ class TestAiServer(unittest.TestCase):
             )
         self.assertTrue(all("SECRET_DB_DSN_LEAK" not in (s.detail or "") for s in res.steps))
 
+    def test_third_review_followups(self) -> None:
+        from datetime import date as dt_date
+        from models.ai_usage import AiMonthlyUsage
+        from models.subway_schedule import SubwaySchedule
+        from schemas.ai import AiChatRequest
+        from services.ai_chat import stream_ai_chat_turn
+        from services.ai_gemini import GeminiClientError
+        from services.ai_tools import run_get_subway
+
+        # 1) message 연속 공백 정규화
+        req = AiChatRequest(message="3시 수업" + " " * 290 + "ㅋ", campus="아산")
+        self.assertEqual(req.message, "3시 수업 ㅋ")
+
+        # 2) 평일·주말이 함께 언급된 질문은 모델의 dayType을 따르고, 오늘이 아니면 minutesLeft 미부여
+        self.db.add_all(
+            [
+                SubwaySchedule(
+                    train_no="T1",
+                    up_down_type="상행",
+                    day_type="평일",
+                    line_name="1호선",
+                    station_name="아산",
+                    departure_station="신창",
+                    arrival_station="광운대",
+                    departure_time="22:00:00",
+                    arrival_time="22:00:00",
+                    is_express=False,
+                ),
+                SubwaySchedule(
+                    train_no="T2",
+                    up_down_type="상행",
+                    day_type="주말",
+                    line_name="1호선",
+                    station_name="아산",
+                    departure_station="신창",
+                    arrival_station="광운대",
+                    departure_time="21:30:00",
+                    arrival_time="21:30:00",
+                    is_express=False,
+                ),
+            ]
+        )
+        self.db.commit()
+
+        res_both = run_get_subway(
+            db=self.db,
+            args={"station": "아산", "dayType": "주말"},
+            default_campus="아산",
+            user_message="평일 말고 주말 지하철 막차",
+            now=kst("2026-12-23T14:00:00"),
+        )
+        self.assertEqual(res_both.card["dayType"], "주말")
+
+        res_sat_weekday = run_get_subway(
+            db=self.db,
+            args={"station": "아산", "dayType": "평일"},
+            default_campus="아산",
+            user_message="평일 지하철 시간표",
+            now=kst("2026-12-26T14:00:00"),
+        )
+        self.assertEqual(res_sat_weekday.card["dayType"], "평일")
+        for trains in res_sat_weekday.card["trainsByDirection"].values():
+            for tr in trains:
+                self.assertNotIn("minutesLeft", tr)
+
+        # 3) delta·usage 없이 GeminiClientError(429/502)로 거절된 스트림은 추정 비용을 기록하지 않는다.
+        class _RejectedStreamClient:
+            model = "gemini-3.1-flash-lite-preview"
+
+            async def generate_stream(self, **_kwargs):
+                raise GeminiClientError("rate limited", status_code=429)
+                yield  # pragma: no cover
+
+        async def _run_rejected():
+            gen = stream_ai_chat_turn(
+                db=self.db,
+                req=AiChatRequest(message="아무 질문", campus="아산"),
+                gemini_client=_RejectedStreamClient(),
+                now=kst("2026-12-24T14:00:00"),
+            )
+            async for _ in gen:
+                pass
+
+        with self.assertRaises(GeminiClientError):
+            asyncio.run(_run_rejected())
+        self.assertIsNone(self.db.get(AiMonthlyUsage, "2026-12"))
+
 
 if __name__ == "__main__":
     unittest.main()

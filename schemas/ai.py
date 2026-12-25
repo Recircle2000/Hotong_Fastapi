@@ -41,7 +41,8 @@ class AiChatRequest(BaseModel):
     @field_validator("message")
     @classmethod
     def strip_message(cls, value: str) -> str:
-        cleaned = value.strip()
+        # 연속 공백이 길면 시각 파서 정규식이 느려지므로 하나로 줄인다.
+        cleaned = " ".join(value.split())
         if not cleaned:
             raise ValueError("message is empty")
         return cleaned

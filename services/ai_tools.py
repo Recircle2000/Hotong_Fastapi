@@ -1026,9 +1026,12 @@ def run_get_subway(
     target_date = constraints.resolved_date.target_date if constraints.resolved_date else now.date()
     target_is_weekend_or_holiday = target_date.weekday() >= 5 or is_holiday(db, target_date)
     raw_day = (args.get("dayType") or "").strip()
-    user_explicit_weekday = "평일" in user_message
-    if user_explicit_weekday:
+    user_mentions_weekday = "평일" in user_message
+    user_mentions_weekend = "주말" in user_message
+    if user_mentions_weekday and not user_mentions_weekend:
         day_type = "평일"
+    elif user_mentions_weekday and user_mentions_weekend:
+        day_type = raw_day if raw_day in ("평일", "주말") else ("주말" if target_is_weekend_or_holiday else "평일")
     elif target_is_weekend_or_holiday:
         # 평일 공휴일에도 모델이 '평일'을 넘기지 않도록 주말 시간표를 강제한다.
         day_type = "주말"
@@ -1096,7 +1099,7 @@ def run_get_subway(
             "destination": row.arrival_station or "",
             "isExpress": bool(row.is_express),
         }
-        ml = _minutes_left(dt, now) if intent == "next" or is_today else None
+        ml = _minutes_left(dt, now) if is_today else None
         if ml is not None:
             item["minutesLeft"] = ml
         by_dir.setdefault(direction, []).append((dt, item))
