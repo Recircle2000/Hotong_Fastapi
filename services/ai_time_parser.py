@@ -126,8 +126,8 @@ def parse_korean_clock(
     if m_colon:
         period = m_colon.group(1)
         hour_str = m_colon.group(2)
-        # "05:16"처럼 앞자리 0이 붙은 24시간 표기는 오후로 뒤집지 않는다.
-        is_explicit_24h = period is None and len(hour_str) == 2 and hour_str.startswith("0")
+        # "05:16" 또는 "10:00"처럼 확정된 24시간 HH:mm 표기는 오후로 뒤집지 않는다.
+        is_explicit_24h = period is None
         h = (
             int(hour_str)
             if is_explicit_24h
@@ -139,7 +139,7 @@ def parse_korean_clock(
             )
         )
         minute = int(m_colon.group(3))
-        if h is not None and 0 <= minute <= 59:
+        if h is not None and 0 <= h <= 23 and 0 <= minute <= 59:
             return datetime(day.year, day.month, day.day, h, minute, tzinfo=tz)
 
     # 숫자 시 ("3시", "2시 반", "오후 4시 15분")
@@ -227,12 +227,12 @@ def resolve_korean_date(text: str, now: datetime) -> ResolvedKoreanDate | None:
         except ValueError:
             pass
 
-    # 3) 상대 날짜
+    # 3) 상대 날짜 ("끝낼", "보낼"처럼 다른 단어 안의 '낼'은 제외)
     if re.search(r"글피", text):
         return ResolvedKoreanDate(target_date=today + timedelta(days=3))
-    if re.search(r"모레", text):
+    if re.search(r"모레|낼\s*모레", text):
         return ResolvedKoreanDate(target_date=today + timedelta(days=2))
-    if re.search(r"내일|낼", text):
+    if re.search(r"내일|(?<![가-힣])낼(?![가-힣])", text):
         return ResolvedKoreanDate(target_date=today + timedelta(days=1))
     if re.search(r"오늘|금일", text):
         return ResolvedKoreanDate(target_date=today)

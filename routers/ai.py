@@ -17,11 +17,7 @@ router = APIRouter(prefix="/api/ai", tags=["AI"])
 
 
 def _extract_client_ip(request: Request) -> str:
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        first = xff.split(",")[0].strip()
-        if first:
-            return first
+    # nginx가 X-Real-IP를 실제 접속 주소로 덮어쓰므로 X-Forwarded-For 첫 값을 신뢰하지 않는다.
     real_ip = request.headers.get("x-real-ip")
     if real_ip and real_ip.strip():
         return real_ip.strip()

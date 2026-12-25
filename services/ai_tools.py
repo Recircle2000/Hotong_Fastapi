@@ -1024,8 +1024,13 @@ def run_get_subway(
     constraints = parse_shuttle_constraints(user_message, now)
     intent = constraints.intent if constraints.intent in ("first", "last") else "next"
     target_date = constraints.resolved_date.target_date if constraints.resolved_date else now.date()
+    target_is_weekend_or_holiday = target_date.weekday() >= 5 or is_holiday(db, target_date)
     raw_day = (args.get("dayType") or "").strip()
-    day_type = raw_day if raw_day in ("평일", "주말") else ("주말" if target_date.weekday() >= 5 else "평일")
+    if target_is_weekend_or_holiday:
+        # 평일 공휴일에도 모델이 '평일'을 넘기지 않도록 주말 시간표를 강제한다.
+        day_type = "주말"
+    else:
+        day_type = raw_day if raw_day in ("평일", "주말") else "평일"
     raw_dir = (args.get("direction") or "").strip()
     # 방향을 말하지 않은 지하철 질문에 모델이 한쪽만 골라 넣으면 반대 방향이 빠진다.
     # "그다음은?" 같은 후속 질문은 이전 대화의 방향일 수 있어 모델의 선택을 따른다.
@@ -1056,7 +1061,8 @@ def run_get_subway(
     )
 
     # 내일·주말 막차를 물었을 때 오늘 기준의 남은 시간을 붙이지 않는다.
-    is_today = target_date == now.date() and day_type == ("주말" if now.weekday() >= 5 else "평일")
+    today_is_weekend_or_holiday = now.date().weekday() >= 5 or is_holiday(db, now.date())
+    is_today = target_date == now.date() and day_type == ("주말" if today_is_weekend_or_holiday else "평일")
     # 자정을 넘긴 열차(00:01 등)는 전날 운행의 막차이므로 첫차·막차는 새벽 4시를 하루의 시작으로 본다.
     service_date = (now - timedelta(hours=4)).date()
     by_dir: dict[str, list[tuple[datetime, dict[str, Any]]]] = {}

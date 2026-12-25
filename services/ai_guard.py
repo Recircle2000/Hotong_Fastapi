@@ -414,6 +414,8 @@ async def check_ai_access(
         )
 
     app_check_mode = get_ai_app_check_mode(db)
+    # 외부 JWKS 네트워크 호출 동안 DB 커넥션을 점유하지 않도록 먼저 반납한다.
+    db.rollback()
     app_check_res = await verify_app_check_token(
         app_check_token,
         mode=app_check_mode,

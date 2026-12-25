@@ -22,6 +22,8 @@ JWKS_CACHE_TTL_SECONDS = 6 * 60 * 60  # 6시간
 
 _jwks_lock = threading.Lock()
 _jwks_memory_cache: tuple[dict[str, Any], float] | None = None
+_last_force_refresh_at: float = 0.0
+_FORCE_REFRESH_MIN_INTERVAL_SECONDS = 30.0
 
 
 @dataclass(frozen=True)
@@ -33,9 +35,10 @@ class AppCheckVerificationResult:
 
 
 def clear_app_check_jwks_cache() -> None:
-    global _jwks_memory_cache
+    global _jwks_memory_cache, _last_force_refresh_at
     with _jwks_lock:
         _jwks_memory_cache = None
+        _last_force_refresh_at = 0.0
 
 
 def _get_firebase_project_number() -> str:
@@ -43,10 +46,18 @@ def _get_firebase_project_number() -> str:
 
 
 async def _fetch_jwks(force_refresh: bool = False) -> dict[str, Any]:
-    global _jwks_memory_cache
+    global _jwks_memory_cache, _last_force_refresh_at
     now = time.monotonic()
 
-    if not force_refresh:
+    if force_refresh:
+        with _jwks_lock:
+            if (
+                _jwks_memory_cache is not None
+                and now - _last_force_refresh_at < _FORCE_REFRESH_MIN_INTERVAL_SECONDS
+            ):
+                return _jwks_memory_cache[0]
+            _last_force_refresh_at = now
+    else:
         with _jwks_lock:
             if _jwks_memory_cache is not None and _jwks_memory_cache[1] > now:
                 return _jwks_memory_cache[0]
