@@ -31,14 +31,14 @@ _WEATHER_ONLY_PATTERN = re.compile(
     r"(?:날씨|기온|온도|우산|비\s*(?:와|오|올|내려|예보|소식)|예보|더워|추워)"
 )
 # 현재 날씨로 확정되는 문장만 공용 캐시를 쓴다. (미래 날짜/요일/시간대가 섞인 질문 방지)
-_WEATHER_FILLER = (
+# ReDoS(지수 백트래킹)를 막기 위해 fullmatch((?:...)+) 대신 re.sub(..., "", text) == "" 선형 검사를 쓴다.
+_WEATHER_STRIP_PATTERN = re.compile(
     r"호서대학교|호서대|호서|아산캠퍼스|천안캠퍼스|아산캠|천안캠|아산|천안|아캠|천캠|"
     r"캠퍼스|학교|오늘|지금|현재|요즘|여기|거기|기온|온도|날씨|우산|챙겨야|챙길까|써야|쓸까|"
-    r"비\s*(?:와|오나|오는지|오니|와요|올까|소식)|더워|추워|맑아|흐려|어때|어때요|어떻니|어떨까|"
-    r"알려줘요|알려줘|알려주세요|궁금해요|궁금해|뭐야|이야|인가요|이에요|예요|에요|야|지|요|"
-    r"은|는|이|가|을|를|좀|[\s?!.,~]"
+    r"비\s*(?:와요|오나|오는지|오니|올까|소식|와)|더워요|더워|추워요|추워|맑아요|맑아|흐려요|흐려|"
+    r"어때요|어때|어떻니|어떨까|알려줘요|알려주세요|알려줘|궁금해요|궁금해|"
+    r"인가요|이에요|예요|에요|뭐야|이야|이지|야|지|요|은|는|이|가|을|를|좀|[\s?!.,~]"
 )
-_CURRENT_WEATHER_ONLY_PATTERN = re.compile(rf"(?:{_WEATHER_FILLER})+")
 _WEATHER_TIME_WORD_BLOCK = re.compile(
     r"내일|낼|모레|글피|다음\s*주|차주|이번\s*주|주말|요일|\d+\s*일|\d+\s*시|\d{1,2}:\d{2}|"
     r"오전|오후|아침|점심|저녁|밤|새벽|낮|이따|나중|퇴근|하교|등교|출근|내년|다음\s*달"
@@ -48,12 +48,12 @@ _TRANSPORT_PATTERN = re.compile(r"셔틀|시내버스|버스|지하철|1호선|�
 # 요금·탑승 방법은 아래 단어만으로 이루어진 질문일 때만 공용 캐시를 쓴다.
 # 장소·조건("외부인도", "잔액 부족하면")이나 "얼마나 남았어"처럼 다른 뜻이 섞이면 캐시하지 않는다.
 _GUIDE_FILLER = (
-    r"호서대학교|호서대|학교|셔틀버스|셔틀|버스|알려줘요|알려줘|알려주세요|궁금해요|궁금해|"
+    r"호서대학교|호서대|학교|셔틀버스|셔틀|버스|알려줘요|알려주세요|알려줘|궁금해요|궁금해|"
     r"인가요|이에요|예요|에요|이야|이지|야|지|요|은|는|이|가|을|를|좀|뭐|[\s?!.,~]"
 )
-_GUIDE_FARE_ONLY_PATTERN = re.compile(rf"(?:요금|가격|얼마|{_GUIDE_FILLER})+")
-_GUIDE_BOARDING_ONLY_PATTERN = re.compile(
-    rf"(?:탑승\s*조건|탑승\s*방법|타는\s*방법|타는\s*법|어떻게\s*타|{_GUIDE_FILLER})+"
+_GUIDE_FARE_STRIP_PATTERN = re.compile(rf"요금|가격|얼마|{_GUIDE_FILLER}")
+_GUIDE_BOARDING_STRIP_PATTERN = re.compile(
+    rf"탑승\s*조건|탑승\s*방법|타는\s*방법|타는\s*법|어떻게\s*타|{_GUIDE_FILLER}"
 )
 _GUIDE_ALL_STATIONS_PATTERN = re.compile(r"(?:모든|전체|전부)\s*(?:셔틀\s*)?정류장(?:\s*위치)?|^(?:호서대\s*)?셔틀(?:\s*버스)?\s*정류장(?:\s*위치)?\s*(?:알려줘|보여줘|어디야|어디\s*있어|목록)?[?!.\s]*$")
 _GUIDE_MULTI_TOPIC_BLOCK = re.compile(
@@ -64,11 +64,21 @@ _GUIDE_MULTI_TOPIC_BLOCK = re.compile(
 def _guide_cache_tag(text: str) -> str | None:
     if "셔틀" not in text:
         return None
-    if re.search(r"요금|가격|얼마", text) and _GUIDE_FARE_ONLY_PATTERN.fullmatch(text):
+    if re.search(r"요금|가격|얼마", text) and not _GUIDE_FARE_STRIP_PATTERN.sub("", text):
         return "shuttle_fare"
-    if re.search(r"탑승|타", text) and _GUIDE_BOARDING_ONLY_PATTERN.fullmatch(text):
+    if re.search(r"탑승|타", text) and not _GUIDE_BOARDING_STRIP_PATTERN.sub("", text):
         return "boarding_rules"
     return None
+
+
+def _weather_cache_intent(text: str) -> str:
+    if re.search(r"우산|비", text):
+        return "umbrella"
+    if "더워" in text:
+        return "hot"
+    if "추워" in text:
+        return "cold"
+    return "general"
 
 
 def is_cacheable_result(
@@ -132,8 +142,8 @@ def _notices_version_hash(db: Session, now: datetime) -> str:
         .limit(10)
         .all()
     )
-    parts = [f"N:{r[0]}:{int(bool(r[1]))}:{r[2]}:{len(r[3] or '')}:{r[4]}" for r in rows]
-    parts.extend(f"E:{e[0]}:{e[1]}:{len(e[2] or '')}:{e[3]}" for e in emergencies)
+    parts = [f"N:{r[0]}:{int(bool(r[1]))}:{r[2]}:{r[3] or ''}:{r[4]}" for r in rows]
+    parts.extend(f"E:{e[0]}:{e[1]}:{e[2] or ''}:{e[3]}" for e in emergencies)
     raw = "|".join(parts)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
@@ -181,19 +191,20 @@ def build_public_cache_key(
     if _TRANSPORT_PATTERN.search(text):
         return None, 0
 
-    # 1) 현재 날씨 질문만 허용 목록(fullmatch)으로 캐시 (15분 버킷)
+    # 1) 현재 날씨 질문만 선형 허용 목록 검사로 캐시 (15분 버킷, 질문 의도별 키 분리)
     if (
         _WEATHER_ONLY_PATTERN.search(text)
         and not _NOTICE_ONLY_PATTERN.search(text)
         and not _WEATHER_TIME_WORD_BLOCK.search(text)
-        and _CURRENT_WEATHER_ONLY_PATTERN.fullmatch(text)
+        and not _WEATHER_STRIP_PATTERN.sub("", text)
     ):
         target_campus = "천안" if ("천안" in text or "천캠" in text) else (
             "아산" if ("아산" in text or "아캠" in text) else campus
         )
+        intent = _weather_cache_intent(text)
         dt = now.astimezone(KST)
         bucket = dt.minute // 15
-        key = f"{_WEATHER_KEY_PREFIX}{target_campus}:{dt.strftime('%Y%m%d%H')}:{bucket}"
+        key = f"{_WEATHER_KEY_PREFIX}{target_campus}:{intent}:{dt.strftime('%Y%m%d%H')}:{bucket}"
         return key, WEATHER_CACHE_TTL_SECONDS
 
     # 2) 키워드 없는 최신 공지 질문 (공지 내용 해시·활성 긴급공지를 키에 넣어 변경 시 자동 무효화)

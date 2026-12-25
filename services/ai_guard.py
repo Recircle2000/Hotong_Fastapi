@@ -35,6 +35,7 @@ DEFAULT_USD_TO_KRW = 1450.0
 DEFAULT_DEVICE_PER_MINUTE_LIMIT = 10
 DEFAULT_IP_PER_MINUTE_LIMIT = 200
 DEFAULT_IP_PER_HOUR_LIMIT = 2000
+DEFAULT_IP_PER_DAY_LIMIT = 1500
 
 _mem_rl_lock = threading.Lock()
 _mem_rl_buckets: dict[str, tuple[int, float]] = {}
@@ -220,6 +221,7 @@ def check_rate_limits(
     dev_per_day = get_ai_daily_device_limit(db)
     ip_per_min = _env_int("AI_IP_PER_MINUTE_LIMIT", DEFAULT_IP_PER_MINUTE_LIMIT)
     ip_per_hour = _env_int("AI_IP_PER_HOUR_LIMIT", DEFAULT_IP_PER_HOUR_LIMIT)
+    ip_per_day = _env_int("AI_IP_DAILY_LIMIT", DEFAULT_IP_PER_DAY_LIMIT)
 
     dev_d_key = f"ai:rl:dev_d:{device_key}:{day_bucket}"
     if _incr_counter(f"ai:rl:dev_m:{device_key}:{minute_bucket}", 90) > dev_per_min:
@@ -251,6 +253,14 @@ def check_rate_limits(
             status_code=429,
             code="ip_rate_limit_exceeded",
             message="현재 네트워크에서 AI 요청이 집중되고 있어요. 잠시 후 다시 시도해 주세요.",
+            fallback_hint="on_device",
+        )
+
+    if _incr_counter(f"ai:rl:ip_d:{client_ip}:{day_bucket}", 90000) > ip_per_day:
+        raise AiGuardError(
+            status_code=429,
+            code="ip_rate_limit_exceeded",
+            message="현재 네트워크의 오늘 AI 요청 한도에 도달했어요. 내일 다시 이용해 주세요.",
             fallback_hint="on_device",
         )
 

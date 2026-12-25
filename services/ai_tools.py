@@ -1026,7 +1026,10 @@ def run_get_subway(
     target_date = constraints.resolved_date.target_date if constraints.resolved_date else now.date()
     target_is_weekend_or_holiday = target_date.weekday() >= 5 or is_holiday(db, target_date)
     raw_day = (args.get("dayType") or "").strip()
-    if target_is_weekend_or_holiday:
+    user_explicit_weekday = "평일" in user_message
+    if user_explicit_weekday:
+        day_type = "평일"
+    elif target_is_weekend_or_holiday:
         # 평일 공휴일에도 모델이 '평일'을 넘기지 않도록 주말 시간표를 강제한다.
         day_type = "주말"
     else:

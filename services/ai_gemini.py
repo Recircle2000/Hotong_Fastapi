@@ -494,6 +494,8 @@ class GeminiRestClient:
                                 out_tok = int(usage.get("candidatesTokenCount") or 0) + int(
                                     usage.get("thoughtsTokenCount") or 0
                                 )
+                            if in_tok > 0 or cached_tok > 0 or out_tok > 0:
+                                yield ("usage", (in_tok, cached_tok, out_tok))
         except GeminiClientError:
             raise
         except httpx.TimeoutException as exc:

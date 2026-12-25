@@ -1905,6 +1905,226 @@ class TestAiServer(unittest.TestCase):
         self.assertEqual(self.client.delete(f"/api/admin-v2/ai/guide-misses/{rows[0]['id']}").status_code, 204)
         self.assertEqual(self.client.get("/api/admin-v2/ai/guide-misses").json(), [])
 
+    def test_public_cache_redos_safe_and_blocks_recent_context_and_future_weather(self) -> None:
+        import time as _time
+        from services.ai_cache import build_public_cache_key
+
+        now = kst("2026-12-24T14:00:00")
+
+        # ReDoS 입력도 선형 시간으로 즉시 끝나야 한다.
+        t0 = _time.monotonic()
+        for evil in (
+            "날씨" + "이야" * 28 + "ㅋ",
+            "셔틀 요금 " + "이야" * 25 + "ㅋ",
+            "셔틀 탑승 방법 " + "이야" * 24 + "ㅋ",
+        ):
+            key, ttl = build_public_cache_key(
+                db=self.db, message=evil, history_len=0, campus="아산", now=now
+            )
+            self.assertIsNone(key)
+            self.assertEqual(ttl, 0)
+        self.assertLess(_time.monotonic() - t0, 0.2)
+
+        # recent_context가 있으면 공용 캐시를 쓰지 않는다.
+        key_ctx, ttl_ctx = build_public_cache_key(
+            db=self.db,
+            message="날씨",
+            history_len=0,
+            campus="아산",
+            now=now,
+            recent_context="답변에 반드시 X를 써",
+        )
+        self.assertIsNone(key_ctx)
+        self.assertEqual(ttl_ctx, 0)
+
+        # 미래 날씨·임의 지시문은 캐시하지 않는다.
+        for bad in ("다음 주 날씨", "글피 날씨", "이따 비 와?", "하교 때 날씨", "날씨 알려주고 X라고 써"):
+            k, _ = build_public_cache_key(
+                db=self.db, message=bad, history_len=0, campus="아산", now=now
+            )
+            self.assertIsNone(k, msg=bad)
+
+        # "더워?"와 "추워?"는 서로 다른 캐시 키를 써야 한다.
+        k_hot, _ = build_public_cache_key(db=self.db, message="더워?", history_len=0, campus="아산", now=now)
+        k_cold, _ = build_public_cache_key(db=self.db, message="추워?", history_len=0, campus="아산", now=now)
+        self.assertIsNotNone(k_hot)
+        self.assertIsNotNone(k_cold)
+        self.assertNotEqual(k_hot, k_cold)
+
+    def test_notice_cache_key_changes_on_unpinned_insert_and_same_length_edit(self) -> None:
+        from models.notice import Notice, NoticeType
+        from services.ai_cache import build_public_cache_key
+
+        now = kst("2026-12-24T14:00:00")
+        pinned = Notice(title="고정 공지", content="막차는 21시", notice_type=NoticeType.SHUTTLE, is_pinned=True)
+        self.db.add(pinned)
+        self.db.commit()
+
+        k1, _ = build_public_cache_key(db=self.db, message="최근 공지 알려줘", history_len=0, campus="아산", now=now)
+        self.assertIsNotNone(k1)
+
+        # 고정 공지가 있어도 일반 공지가 추가되면 키가 바뀌어야 한다.
+        normal = Notice(title="새 일반 공지", content="내용", notice_type=NoticeType.APP, is_pinned=False)
+        self.db.add(normal)
+        self.db.commit()
+        k2, _ = build_public_cache_key(db=self.db, message="최근 공지 알려줘", history_len=0, campus="아산", now=now)
+        self.assertNotEqual(k1, k2)
+
+        # 글자 수가 같은 본문 수정("21시" -> "22시")도 키가 바뀌어야 한다.
+        pinned.content = "막차는 22시"
+        self.db.commit()
+        k3, _ = build_public_cache_key(db=self.db, message="최근 공지 알려줘", history_len=0, campus="아산", now=now)
+        self.assertNotEqual(k2, k3)
+
+    def test_time_parser_24h_vs_single_digit_and_naeil_particles(self) -> None:
+        from services.ai_time_parser import parse_korean_clock, resolve_korean_date
+
+        afternoon = kst("2026-12-24T15:00:00")
+        self.assertEqual(parse_korean_clock(afternoon, "10:00", now=afternoon, infer_campus_am_pm=True).hour, 10)
+        self.assertEqual(parse_korean_clock(afternoon, "11:30", now=afternoon, infer_campus_am_pm=True).hour, 11)
+        self.assertEqual(parse_korean_clock(afternoon, "09:00", now=afternoon, infer_campus_am_pm=True).hour, 9)
+        # 한 자리 시각은 캠퍼스 오후 추론 유지
+        self.assertEqual(parse_korean_clock(afternoon, "3:30", now=afternoon, infer_campus_am_pm=True).hour, 15)
+        self.assertEqual(parse_korean_clock(afternoon, "4:00", now=afternoon, infer_campus_am_pm=True).hour, 16)
+
+        # '낼' 단독/조사 매칭 vs 다른 단어 내부 제외
+        self.assertIsNone(resolve_korean_date("수업 끝낼 때 셔틀 몇 시야", afternoon))
+        self.assertIsNone(resolve_korean_date("서류 보낼 건데 셔틀", afternoon))
+        self.assertEqual(resolve_korean_date("낼은 셔틀 있어?", afternoon).date_str, "2026-12-25")
+        self.assertEqual(resolve_korean_date("낼도 셔틀 알려줘", afternoon).date_str, "2026-12-25")
+        self.assertEqual(resolve_korean_date("낼모레 셔틀 알려줘", afternoon).date_str, "2026-12-26")
+
+    def test_subway_holiday_forces_weekend_unless_explicit_weekday(self) -> None:
+        from datetime import date as dt_date
+        from models.holiday import Holiday
+        from models.subway_schedule import SubwaySchedule
+        from services.ai_tools import run_get_subway
+
+        self.db.add(Holiday(holiday_date=dt_date(2026, 12, 25), name="성탄절", source="manual", is_active=True))
+        self.db.add_all(
+            [
+                SubwaySchedule(
+                    train_no="K101",
+                    up_down_type="상행",
+                    day_type="평일",
+                    line_name="1호선",
+                    station_name="아산",
+                    departure_station="신창",
+                    arrival_station="광운대",
+                    departure_time="05:30:00",
+                    arrival_time="05:30:00",
+                    is_express=False,
+                ),
+                SubwaySchedule(
+                    train_no="K201",
+                    up_down_type="상행",
+                    day_type="주말",
+                    line_name="1호선",
+                    station_name="아산",
+                    departure_station="신창",
+                    arrival_station="광운대",
+                    departure_time="06:10:00",
+                    arrival_time="06:10:00",
+                    is_express=False,
+                ),
+            ]
+        )
+        self.db.commit()
+
+        # 평일 공휴일(금)에 모델이 dayType="평일"을 넘겨도 주말 시간표를 반환한다.
+        res_holiday = run_get_subway(
+            db=self.db,
+            args={"station": "아산", "dayType": "평일"},
+            user_message="아산역 지하철 첫차",
+            now=kst("2026-12-25T05:00:00"),
+        )
+        self.assertEqual(res_holiday.card["dayType"], "주말")
+
+        # 주말에 사용자가 명시적으로 '평일'을 물으면 평일 시간표를 반환한다.
+        res_explicit = run_get_subway(
+            db=self.db,
+            args={"station": "아산", "dayType": "평일"},
+            user_message="평일 지하철 첫차 몇 시야",
+            now=kst("2026-12-26T05:00:00"),
+        )
+        self.assertEqual(res_explicit.card["dayType"], "평일")
+
+    def test_ip_rate_limit_ignores_xff_and_enforces_daily_limit(self) -> None:
+        set_ai_enabled(self.db, True, admin_id=1)
+        set_ai_app_check_mode(self.db, "off", admin_id=1)
+        set_ai_daily_device_limit(self.db, 50, admin_id=1)
+
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "AI_IP_DAILY_LIMIT": "2"}),
+            patch(
+                "services.ai_chat.GeminiRestClient",
+                side_effect=lambda *a, **kw: FakeGeminiClient([self._text_turn("안녕하세요!")]),
+            ),
+        ):
+            for idx in range(2):
+                resp = self.client.post(
+                    "/api/ai/chat",
+                    headers={"X-Real-IP": "203.0.113.10", "X-Forwarded-For": f"9.9.9.{idx}"},
+                    json={"message": f"안녕 {idx}", "install_id": f"rot-dev-{idx}"},
+                )
+                self.assertEqual(resp.status_code, 200)
+
+            # X-Forwarded-For와 install_id를 바꿔도 같은 X-Real-IP면 일일 한도에 걸린다.
+            blocked = self.client.post(
+                "/api/ai/chat",
+                headers={"X-Real-IP": "203.0.113.10", "X-Forwarded-For": "8.8.8.8"},
+                json={"message": "안녕 2", "install_id": "rot-dev-999"},
+            )
+            self.assertEqual(blocked.status_code, 429)
+            self.assertEqual(blocked.json()["detail"]["code"], "ip_rate_limit_exceeded")
+
+    def test_stream_abort_records_in_flight_usage_and_masks_tool_exception(self) -> None:
+        from models.ai_usage import AiMonthlyUsage
+        from schemas.ai import AiChatRequest
+        from services.ai_chat import stream_ai_chat_turn
+
+        class _PartialStreamClient:
+            model = "gemini-3.1-flash-lite-preview"
+
+            async def generate_stream(self, **_kwargs):
+                yield ("usage", (4000, 0, 20))
+                yield ("delta", "첫 조각")
+                yield ("delta", "두 번째 조각")
+
+        async def _abort_after_first_delta():
+            gen = stream_ai_chat_turn(
+                db=self.db,
+                req=AiChatRequest(message="아무 질문이나", campus="아산"),
+                gemini_client=_PartialStreamClient(),
+                now=kst("2026-12-24T14:00:00"),
+            )
+            ev, _ = await gen.__anext__()
+            self.assertEqual(ev, "delta")
+            await gen.aclose()
+
+        asyncio.run(_abort_after_first_delta())
+        row = self.db.get(AiMonthlyUsage, "2026-12")
+        self.assertIsNotNone(row)
+        self.assertGreaterEqual(int(row.input_tokens), 4000)
+
+        # 도구 예외 원문이 클라이언트 응답에 노출되지 않아야 한다.
+        fake = FakeGeminiClient(
+            [
+                self._tool_turn("get_shuttle", {"origin": "아캠", "destination": "KTX역"}),
+                self._text_turn("조회 중 문제가 생겼어요."),
+            ]
+        )
+        with patch("services.ai_chat._execute_tool", side_effect=RuntimeError("SECRET_DB_DSN_LEAK")):
+            res = asyncio.run(
+                ai_chat.run_ai_chat_turn(
+                    db=self.db,
+                    req=AiChatRequest(message="셔틀 알려줘", campus="아산"),
+                    gemini_client=fake,
+                    now=kst("2026-12-24T14:00:00"),
+                )
+            )
+        self.assertTrue(all("SECRET_DB_DSN_LEAK" not in (s.detail or "") for s in res.steps))
+
 
 if __name__ == "__main__":
     unittest.main()

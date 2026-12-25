@@ -716,28 +716,50 @@ async def stream_ai_chat_turn(
     streamed_any_delta = False
     usage_recorded = False
     turn_cost_krw = 0.0
+    round_in_flight = False
+    pending_in = 0
+    pending_cached = 0
+    pending_out = 0
+    pending_est_in = 0
+    pending_delta_chars = 0
 
     # 2) Gemini 스트리밍 <-> 내부 도구 루프
     try:
         for round_idx in range(MAX_TOOL_ROUNDS + 1):
             is_final_round = round_idx >= MAX_TOOL_ROUNDS
             res = None
+            call_args = _model_call_args(
+                contents=contents,
+                tool_declarations=tool_declarations,
+                is_final_round=is_final_round,
+                light_prompt=light_prompt,
+            )
+            # 스트림이 중간에 끊겨 usageMetadata를 못 받아도 최소 입력 토큰을 추정 정산한다.
+            approx_chars = len(json.dumps(call_args.get("contents") or [], ensure_ascii=False))
+            approx_chars += len(str(call_args.get("system_instruction") or ""))
+            approx_chars += len(json.dumps(call_args.get("tool_declarations") or [], ensure_ascii=False))
+            round_in_flight = True
+            pending_in = 0
+            pending_cached = 0
+            pending_out = 0
+            pending_est_in = max(1, approx_chars // 2)
+            pending_delta_chars = 0
             # 외부 LLM 응답 대기 동안 DB 커넥션을 점유하지 않도록 먼저 반납한다.
             db.rollback()
-            async for ev_type, ev_val in client.generate_stream(
-                **_model_call_args(
-                    contents=contents,
-                    tool_declarations=tool_declarations,
-                    is_final_round=is_final_round,
-                    light_prompt=light_prompt,
-                )
-            ):
+            async for ev_type, ev_val in client.generate_stream(**call_args):
                 if ev_type == "delta":
                     streamed_any_delta = True
+                    pending_delta_chars += len(str(ev_val or ""))
                     yield ("delta", {"text": ev_val})
+                elif ev_type == "usage":
+                    u_in, u_cached, u_out = ev_val
+                    pending_in = max(pending_in, int(u_in or 0))
+                    pending_cached = max(pending_cached, int(u_cached or 0))
+                    pending_out = max(pending_out, int(u_out or 0))
                 elif ev_type == "result":
                     res = ev_val
 
+            round_in_flight = False
             if res is None:
                 break
 
@@ -910,19 +932,24 @@ async def stream_ai_chat_turn(
                 db, query=miss_args.get("query"), topic=miss_args.get("topic"), now=current_now
             )
     finally:
-        if not usage_recorded and (total_in > 0 or total_cached_in > 0 or total_out > 0):
-            try:
-                record_ai_usage(
-                    db,
-                    input_tokens=total_in,
-                    cached_input_tokens=total_cached_in,
-                    output_tokens=total_out,
-                    cache_hit=False,
-                    now=current_now,
-                )
-            except Exception:
-                db.rollback()
-                logger.exception("Failed to record partial AI usage in stream_ai_chat_turn")
+        if not usage_recorded:
+            if round_in_flight:
+                total_in += pending_in if pending_in > 0 else pending_est_in
+                total_cached_in += pending_cached
+                total_out += pending_out if pending_out > 0 else (pending_delta_chars // 2)
+            if total_in > 0 or total_cached_in > 0 or total_out > 0:
+                try:
+                    record_ai_usage(
+                        db,
+                        input_tokens=total_in,
+                        cached_input_tokens=total_cached_in,
+                        output_tokens=total_out,
+                        cache_hit=False,
+                        now=current_now,
+                    )
+                except Exception:
+                    db.rollback()
+                    logger.exception("Failed to record partial AI usage in stream_ai_chat_turn")
 
     # 5) 공용 캐시 저장 (실행한 도구와 결과가 캐시 주제와 맞고 실패·역질문이 없을 때만)
     has_failed_step = any(s.status == "failed" for s in steps)

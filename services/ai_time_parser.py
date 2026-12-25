@@ -126,8 +126,9 @@ def parse_korean_clock(
     if m_colon:
         period = m_colon.group(1)
         hour_str = m_colon.group(2)
-        # "05:16" 또는 "10:00"처럼 확정된 24시간 HH:mm 표기는 오후로 뒤집지 않는다.
-        is_explicit_24h = period is None
+        # "05:16", "10:00"처럼 두 자리 24시간 HH:mm 표기는 그대로 유지하고,
+        # 사용자가 쓴 "3:30", "4:00" 같은 한 자리 시각은 캠퍼스 오후 추론을 유지한다.
+        is_explicit_24h = period is None and len(hour_str) == 2
         h = (
             int(hour_str)
             if is_explicit_24h
@@ -232,7 +233,7 @@ def resolve_korean_date(text: str, now: datetime) -> ResolvedKoreanDate | None:
         return ResolvedKoreanDate(target_date=today + timedelta(days=3))
     if re.search(r"모레|낼\s*모레", text):
         return ResolvedKoreanDate(target_date=today + timedelta(days=2))
-    if re.search(r"내일|(?<![가-힣])낼(?![가-힣])", text):
+    if re.search(r"내일|(?<![가-힣])낼(?=은|도|부터|까지|이|만|에|\s|[?!.,~]|$)", text):
         return ResolvedKoreanDate(target_date=today + timedelta(days=1))
     if re.search(r"오늘|금일", text):
         return ResolvedKoreanDate(target_date=today)
