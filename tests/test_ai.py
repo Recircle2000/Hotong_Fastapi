@@ -785,8 +785,14 @@ class TestAiServer(unittest.TestCase):
             ]
         )
 
+        class _FixedDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return kst("2026-12-24T14:00:00").astimezone(tz) if tz else kst("2026-12-24T14:00:00")
+
         with (
             patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}),
+            patch("services.ai_chat.datetime", _FixedDatetime),
             patch("services.ai_chat.GeminiRestClient", return_value=fake_client),
         ):
             resp = self.client.post(
