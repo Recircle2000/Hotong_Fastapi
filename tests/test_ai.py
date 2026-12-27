@@ -4,7 +4,7 @@ import os
 import time
 import unittest
 from datetime import date, datetime, time as dt_time, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -51,6 +51,10 @@ from services.ai_time_parser import (  # noqa: E402
     parse_korean_clock,
     parse_shuttle_constraints,
     resolve_korean_date,
+)
+from services.ai_local_lookup import (  # noqa: E402
+    build_city_bus_local_lookup,
+    build_taxi_lookup,
 )
 from services.ai_tools import (  # noqa: E402
     ToolExecutionResult,
@@ -848,7 +852,14 @@ class TestAiServer(unittest.TestCase):
         )
         return res, client.calls
 
-    def _run_stream(self, message: str, turns: list[GeminiTurnResult]):
+    def _run_stream(
+        self,
+        message: str,
+        turns: list[GeminiTurnResult],
+        *,
+        allow_local_lookup: bool = False,
+        allow_taxi_lookup: bool = False,
+    ):
         client = FakeGeminiClient(turns)
 
         async def collect():
@@ -859,10 +870,158 @@ class TestAiServer(unittest.TestCase):
                     req=ai.AiChatRequest(message=message, campus="아산"),
                     gemini_client=client,
                     now=kst("2026-12-21T13:00:00"),
+                    allow_local_lookup=allow_local_lookup,
+                    allow_taxi_lookup=allow_taxi_lookup,
                 )
             ]
 
         return asyncio.run(collect()), client.calls
+
+    def test_current_location_city_bus_is_handed_to_app_without_answer(self) -> None:
+        def ask(message: str, args: dict, *, tool: str = "get_city_bus", allow: bool = True, more: bool = False):
+            with patch.object(
+                ai_chat, "_execute_tool", new=AsyncMock(return_value=ToolExecutionResult(payload={}))
+            ):
+                events, calls = self._run_stream(
+                    message,
+                    [self._tool_turn(tool, args, more), self._text_turn("확인했어요.")],
+                    allow_local_lookup=allow,
+                )
+            lookup = next((data for name, data in events if name == "local_lookup"), None)
+            return lookup, events, calls
+
+        lookup, events, calls = ask("24번 언제 와?", {"useCurrentLocation": True, "campus": "천안"})
+        self.assertEqual(lookup, {"tool": "get_city_bus", "args": {"campus": "천안", "route": "24"}})
+        # 답변용 2차 호출 없이 끝나고, 첫 호출 사용량은 정산된다.
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([name for name, _ in events], ["local_lookup", "done"])
+        self.assertEqual(events[-1][1]["text"], "")
+        self.assertEqual(events[-1][1]["usage"]["input_tokens"], 600)
+
+        # 출발지 칸에 "여기"를 적어도 현재 위치로 보고, 이전 대화의 노선은 인자에서 읽는다.
+        self.assertEqual(
+            ask("여기서 아캠 가는 버스", {"origin": "여기", "destination": "아산캠퍼스"})[0]["args"],
+            {"destination": "아산캠퍼스"},
+        )
+        self.assertEqual(
+            ask("지금은 어디야?", {"useCurrentLocation": True, "route": "순환5"})[0]["args"],
+            {"route": "순환5"},
+        )
+
+        self.assertEqual(
+            ask("학교 가는 버스 언제 와?", {"useCurrentLocation": True, "destination": "아산캠퍼스"})[0]["args"],
+            {"destination": "학교"},
+        )
+
+        # 앞 답변에 나온 노선으로 좁히지 않고, 노선마다 나눠 부른 호출은 하나로 합친다.
+        compare = "아니 그래서 가장 빨리 출발하는게 뭔데"
+        station = {"useCurrentLocation": True, "destination": "천안아산역"}
+        self.assertEqual(
+            ask(compare, {**station, "route": "1000"})[0]["args"], {"destination": "천안아산역"}
+        )
+
+        def merge(message: str, *args: dict) -> dict | None:
+            return build_city_bus_local_lookup(
+                message=message,
+                function_calls=[GeminiFunctionCall(name="get_city_bus", args={"needsMore": False, **a}) for a in args],
+                now=datetime(2026, 12, 26, 10, 30, tzinfo=KST),
+            )
+
+        both = ({**station, "route": "1000"}, {**station, "route": "순환5"})
+        for message in (compare, "그럼 둘 다 언제 와?"):
+            self.assertEqual(merge(message, *both)["args"], {"destination": "천안아산역"})
+        self.assertEqual(merge("24번이랑 81번 언제 와?", {"useCurrentLocation": True})["args"], {})
+        self.assertIsNone(merge("버스 언제 와?", station, {**station, "destination": "천안역"}))
+        self.assertIsNone(merge("버스 언제 와?", station, {"origin": "천안역"}))
+
+        # 출발지를 말했거나, 기점 시간표·다른 도구가 필요한 질문은 서버가 그대로 답한다.
+        for message, args in (
+            ("천안역에서 24번 언제 와?", {"useCurrentLocation": True, "origin": "천안역"}),
+            ("학교에서 천안아산역 가는 버스", {"useCurrentLocation": True, "destination": "천안아산역"}),
+            ("24번 막차 몇 시야?", {"useCurrentLocation": True}),
+            ("내일 24번 시간표", {"useCurrentLocation": True}),
+            ("시내버스 알려줘", {}),
+        ):
+            with self.subTest(message=message):
+                self.assertIsNone(ask(message, args)[0])
+        self.assertIsNone(ask("버스 놓치면 셔틀 탈 수 있어?", {"useCurrentLocation": True}, more=True)[0])
+        self.assertIsNone(ask("셔틀 언제 와?", {"useCurrentLocation": True}, tool="get_shuttle")[0])
+        # 신호를 모르는 앱에는 보내지 않는다.
+        self.assertIsNone(ask("24번 언제 와?", {"useCurrentLocation": True}, allow=False)[0])
+
+    def test_current_location_argument_is_offered_only_to_supporting_apps(self) -> None:
+        def bus_properties(**kwargs) -> dict:
+            tools = select_tool_declarations("24번 언제 와?", has_history=False, **kwargs)
+            return next(t for t in tools if t["name"] == "get_city_bus")["parameters"]["properties"]
+
+        self.assertIn("useCurrentLocation", bus_properties(allow_current_location=True))
+        self.assertNotIn("useCurrentLocation", bus_properties())
+
+        seen: list[tuple[bool, bool]] = []
+
+        async def fake_stream(**kwargs):
+            seen.append((kwargs["allow_local_lookup"], kwargs["allow_taxi_lookup"]))
+            yield ("done", {"text": ""})
+
+        with patch.object(ai, "stream_ai_chat_turn", fake_stream), patch.object(
+            ai, "check_ai_access", new=AsyncMock()
+        ):
+            for headers in ({"X-AI-Local-Lookup": "2"}, {"X-AI-Local-Lookup": "1"}, {}):
+                self.client.post(
+                    "/api/ai/chat/stream", json={"message": "24번 언제 와?"}, headers=headers
+                )
+        self.assertEqual(seen, [(True, True), (True, False), (False, False)])
+
+    def test_taxi_party_question_is_handed_to_app(self) -> None:
+        args = {"departure": "아산캠퍼스", "destination": "천안아산역", "time": "18:00"}
+        lookup = {
+            "tool": "find_taxi_party",
+            "args": {
+                "departure": "아산캠퍼스",
+                "destination": "천안아산역",
+                "date": "2026-12-21",
+                "time": "18:00",
+            },
+        }
+
+        def ask(calls: list[GeminiFunctionCall], *, enabled: bool = True, allow: bool = True):
+            turn = GeminiTurnResult(
+                text="",
+                function_calls=calls,
+                raw_model_parts=[],
+                input_tokens=600,
+                cached_input_tokens=0,
+                output_tokens=20,
+                model="fake",
+            )
+            with patch.object(ai_chat, "is_taxi_enabled", return_value=enabled):
+                return self._run_stream(
+                    "6시에 천안아산역 택시팟 있어?",
+                    [turn, self._text_turn("18시 이후 셔틀은 없어요.")],
+                    allow_taxi_lookup=allow,
+                )
+
+        taxi = GeminiFunctionCall(name="find_taxi_party", args=args)
+        events, calls = ask([taxi])
+        self.assertEqual([name for name, _ in events], ["local_lookup", "done"])
+        self.assertEqual(events[0][1], lookup)
+        self.assertEqual(events[-1][1]["text"], "")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["tools"][-2:], ["find_taxi_party", "ask_user"])
+
+        # 다른 정보도 함께 물으면 그 답은 서버가 만들고 택시팟 조건만 따로 넘긴다.
+        with patch.object(ai_chat, "_execute_tool", wraps=ai_chat._execute_tool) as execute:
+            events, calls = ask([GeminiFunctionCall(name="get_shuttle", args={"afterTime": "18:00"}), taxi])
+        self.assertEqual(execute.call_args_list[0].kwargs["args"], {"afterTime": "18:00"})
+        self.assertIn(("local_lookup", lookup), events)
+        self.assertEqual(events[-1][1]["text"], "18시 이후 셔틀은 없어요.")
+        self.assertEqual(len(calls), 2)
+
+        # 운영을 껐거나 지원하지 않는 앱에는 도구 자체를 주지 않는다.
+        for options in ({"enabled": False}, {"allow": False}):
+            events, calls = ask([taxi], **options)
+            self.assertNotIn("find_taxi_party", calls[0]["tools"])
+            self.assertNotIn("local_lookup", [name for name, _ in events])
 
     def test_transport_conditions_are_required_and_empty_values_are_dropped(self) -> None:
         tools = {t["name"]: t for t in select_tool_declarations("", has_history=False)}
@@ -954,6 +1113,51 @@ class TestAiServer(unittest.TestCase):
         times, payload = trains("천안역 상행 지하철")
         self.assertEqual(times, ["14:05", "15:05", "16:05"])
         self.assertNotIn("moreTrainsLater", payload)
+
+    def test_taxi_lookup_reads_time_from_message(self) -> None:
+        def times(message: str, now: str = "2026-12-21T13:00:00", **args) -> dict:
+            lookup = build_taxi_lookup(
+                message=message,
+                function_calls=[GeminiFunctionCall(name="find_taxi_party", args=args)],
+                now=kst(now),
+            )
+            return lookup["args"]
+
+        today, tomorrow = "2026-12-21", "2026-12-22"
+        for message, args, expected in (
+            # 모델이 오전으로 잘못 적어도 질문에서 다시 읽는다.
+            ("6시 택시팟 있어?", {"time": "06:00"}, {"date": today, "time": "18:00"}),
+            ("6시쯤 택시팟", {"afterTime": "18:00"}, {"date": today, "time": "18:00"}),
+            ("내일 아침 8시 택시팟", {}, {"date": tomorrow, "time": "08:00"}),
+            ("내일 9시 택시팟", {}, {"date": tomorrow, "time": "09:00"}),
+            ("6시 이후 택시팟", {}, {"date": today, "afterTime": "18:00"}),
+            ("7시 전에 출발하는 택시팟", {}, {"date": today, "beforeTime": "19:00"}),
+            (
+                "6시에서 7시 사이 택시팟",
+                {"afterTime": "18:00", "beforeTime": "19:00"},
+                {"date": today, "afterTime": "18:00", "beforeTime": "19:00"},
+            ),
+            ("30분 뒤에 출발하는 택시팟", {}, {"date": today, "time": "13:30"}),
+            ("지금 택시 같이 탈 사람", {}, {"date": today}),
+            # 시각을 말하지 않았는데 모델이 현재 시각을 채우면 조건으로 쓰지 않는다.
+            ("천안아산역 택시팟 있어?", {"time": "13:00"}, {"date": today}),
+            ("천안아산역 택시팟 있어?", {"afterTime": "13:00"}, {"date": today}),
+            ("내일 택시팟 있어?", {"time": "13:00"}, {"date": tomorrow}),
+            ("오후 1시 택시팟 있어?", {"time": "13:00"}, {"date": today, "time": "13:00"}),
+            # 이어 묻는 질문은 모델이 읽은 앞 대화의 조건을 쓴다.
+            ("그 시간에 택시팟은?", {"date": tomorrow, "time": "18:30"}, {"date": tomorrow, "time": "18:30"}),
+            # 여기·현재 위치는 장소로 넘기지 않는다.
+            ("여기서 택시팟 있어?", {"departure": "여기"}, {"date": today}),
+            ("택시팟 있어?", {"time": "이따", "date": "내일쯤"}, {"date": today}),
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(times(message, **args), expected)
+
+        for message in ("새벽 1시 택시팟", "밤 12시 택시팟", "12시 택시팟"):
+            with self.subTest(message=message):
+                late = times(message, now="2026-12-21T22:00:00")
+                self.assertEqual(late["date"], tomorrow)
+                self.assertIn(late["time"], ("01:00", "00:00"))
 
     def test_simple_question_uses_light_second_call(self) -> None:
         args = {"origin": "아캠", "destination": "KTX역"}

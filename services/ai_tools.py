@@ -25,6 +25,7 @@ from services.ai_time_parser import (
     KOREAN_HOUR_WORD_MAP,
     format_date_label,
     format_hm,
+    is_here_word,
     normalize_place,
     parse_korean_clock,
     parse_shuttle_constraints,
@@ -619,6 +620,8 @@ async def run_get_city_bus(
 ) -> ToolExecutionResult:
     constraints = parse_shuttle_constraints(user_message, now)
     origin_filter = (args.get("origin") or "").strip() or None
+    if is_here_word(origin_filter):
+        origin_filter = None
     raw_dest = (args.get("destination") or "").strip() or None
     destination = None if _is_show_all(raw_dest) else raw_dest
 

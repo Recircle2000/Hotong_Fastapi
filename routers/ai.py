@@ -113,14 +113,18 @@ async def post_ai_chat_stream(
     request: Request,
     x_install_id: str | None = Header(default=None, alias="X-Install-Id"),
     x_firebase_appcheck: str | None = Header(default=None, alias="X-Firebase-AppCheck"),
+    x_ai_local_lookup: str | None = Header(default=None, alias="X-AI-Local-Lookup"),
     db: Session = Depends(get_db),
 ):
     """호통 AI 서버 SSE 스트리밍 채팅 엔드포인트 (`text/event-stream`).
 
     도구 실행 단계(`step`), 정보 카드(`card`), 답변 텍스트(`delta`), 최종 정산(`done`)을 실시간 전송한다.
     인증·한도·예산 가드레일 위반 시에는 스트림을 열기 전에 기존과 동일한 HTTP 오류(401/429/503)를 반환한다.
+    `X-AI-Local-Lookup`은 앱이 처리할 수 있는 `local_lookup` 이벤트의 버전 표시이며 위치 정보가 아니다.
+    1은 현재 위치 시내버스, 2는 택시팟 찾기까지 지원한다.
     """
     install_id = payload.install_id or (x_install_id.strip() if x_install_id else None)
+    lookup_version = (x_ai_local_lookup or "").strip()
     client_ip = _extract_client_ip(request)
 
     try:
@@ -158,6 +162,8 @@ async def post_ai_chat_stream(
                 db=db,
                 req=payload,
                 quota_provider=_current_quota,
+                allow_local_lookup=lookup_version in ("1", "2"),
+                allow_taxi_lookup=lookup_version == "2",
             ):
                 serialized = json.dumps(event_data, ensure_ascii=False)
                 yield f"event: {event_name}\ndata: {serialized}\n\n"

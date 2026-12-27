@@ -250,6 +250,61 @@ TOOL_DECLARATIONS: dict[str, dict[str, Any]] = {
     },
 }
 
+# 현재 위치 조회를 지원하는 앱에만 붙이는 시내버스 인자. 위치는 앱이 기기 안에서 읽고 서버로 보내지 않는다.
+_CURRENT_LOCATION_PROPERTIES: dict[str, Any] = {
+    "useCurrentLocation": {
+        "type": "BOOLEAN",
+        "description": (
+            "Set true when the user asks about a bus to catch now from where they are "
+            "(e.g. '버스 언제 와?', '24번 어디쯤이야?', '여기서 아캠 가는 버스') and named no boarding stop or campus to depart from. "
+            "The app then finds the nearest stop itself. "
+            "Leave unset for first/last buses, timetables, a specific time, or another day: stops along the route have no timetable."
+        ),
+    },
+    "destination": {
+        "type": "STRING",
+        "description": (
+            "Where the user is going, whenever they say it. Include campuses "
+            "(아캠 -> 아산캠퍼스, 천캠 -> 천안캠퍼스, 학교 -> 학교); campus alone does not carry it."
+        ),
+    },
+    "route": {
+        "type": "STRING",
+        "description": "Route number asked about, also when it comes from a prior turn (e.g. 24, 순환5).",
+    },
+}
+
+# 앱이 로그인된 계정으로 택시팟을 조회할 수 있고 택시팟을 운영 중일 때만 붙이는 도구.
+TAXI_PARTY_TOOL = "find_taxi_party"
+_TAXI_PARTY_DECLARATION: dict[str, Any] = {
+    "name": TAXI_PARTY_TOOL,
+    "description": (
+        "Find open shared-taxi groups (택시팟) posted by other students, or start making one. "
+        "Use when the user wants to ride a taxi with others, now or at some time "
+        "(e.g. '6시에 천안아산역 택시팟 있어?', '택시 같이 탈 사람', '택시팟 만들어줘'). "
+        "The app looks them up and shows them itself, so never say whether one exists. "
+        "For how 택시팟 works, its rules, or splitting the fare, use get_campus_guide instead."
+    ),
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "departure": {
+                "type": "STRING",
+                "description": (
+                    "Where the ride starts, only if said or known from prior turns. Use full names "
+                    "(아캠 -> 아산캠퍼스, 천캠 -> 천안캠퍼스, 학교 -> the user's Campus, KTX역 -> 천안아산역, "
+                    "터미널/야우리 -> 천안터미널)."
+                ),
+            },
+            "destination": {"type": "STRING", "description": "Where the ride ends. Same naming as departure."},
+            "date": {"type": "STRING", "description": "Date yyyy-MM-dd (omit for today)."},
+            "time": {"type": "STRING", "description": "Wanted departure 24h HH:mm (omit for now)."},
+            "afterTime": {"type": "STRING", "description": "Earliest departure 24h HH:mm, for ranges."},
+            "beforeTime": {"type": "STRING", "description": "Latest departure 24h HH:mm, for ranges."},
+        },
+    },
+}
+
 
 class GeminiClientError(Exception):
     def __init__(self, message: str, *, status_code: int = 502) -> None:
@@ -313,11 +368,24 @@ def _with_needs_more(declaration: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _with_current_location(tool: dict[str, Any]) -> dict[str, Any]:
+    parameters = tool["parameters"]
+    return {
+        **tool,
+        "parameters": {
+            **parameters,
+            "properties": {**parameters["properties"], **_CURRENT_LOCATION_PROPERTIES},
+        },
+    }
+
+
 def select_tool_declarations(
     message: str,
     *,
     has_history: bool,
     allow_ask: bool = True,
+    allow_current_location: bool = False,
+    allow_taxi_party: bool = False,
 ) -> list[dict[str, Any]]:
     """모든 호통 도구 스키마를 항상 동일 순서로 고정 주입한다.
 
@@ -325,13 +393,22 @@ def select_tool_declarations(
     시스템 프롬프트 + 도구 스키마 프리픽스를 고정해 Vertex AI 자동 캐시 적중률을 높인다.
     안내(FAQ)는 주제만 고르게 하고 서버가 찾으므로, 안내가 늘어도 스키마는 커지지 않는다.
     [allow_ask]가 False면 방금 되물었거나 조건이 이미 정해진 턴이므로 역질문 도구를 뺀다.
+    [allow_current_location]이 True면 시내버스 도구에 현재 위치 인자를 더한다.
+    [allow_taxi_party]가 True면 택시팟 찾기 도구를 더한다.
     """
     _ = (message, has_history)
-    return [
+    tools = [
         t if name == "ask_user" else _with_needs_more(t)
         for name, t in TOOL_DECLARATIONS.items()
         if allow_ask or name != "ask_user"
     ]
+    if allow_current_location:
+        tools = [_with_current_location(t) if t["name"] == "get_city_bus" else t for t in tools]
+    if allow_taxi_party:
+        # ask_user는 항상 마지막에 둔다.
+        end = len(tools) - 1 if tools[-1]["name"] == "ask_user" else len(tools)
+        tools.insert(end, _TAXI_PARTY_DECLARATION)
+    return tools
 
 
 def _tool_config(disable_tool_calling: bool) -> dict[str, Any]:

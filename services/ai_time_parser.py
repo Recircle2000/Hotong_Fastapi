@@ -66,6 +66,14 @@ def normalize_place(raw: str) -> str:
     return re.sub(r"[\s\(\)\[\]\-·]", "", raw).lower()
 
 
+# 모델이 장소 대신 적을 수 있는 "지금 있는 곳" 표현
+_HERE_PATTERN = re.compile(r"^(?:여기|이곳|현위치|(?:현재|지금|내)위치|근처|주변|currentlocation)")
+
+
+def is_here_word(raw: str | None) -> bool:
+    return bool(_HERE_PATTERN.match(normalize_place(raw or "")))
+
+
 def format_hm(dt: datetime) -> str:
     return f"{dt.hour:02d}:{dt.minute:02d}"
 

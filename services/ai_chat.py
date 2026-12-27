@@ -27,6 +27,7 @@ from services.ai_cache import (
 from services.ai_gemini import (
     GEMINI_SYSTEM_INSTRUCTION,
     NEEDS_MORE_ARG,
+    TAXI_PARTY_TOOL,
     GeminiClientError,
     GeminiRestClient,
     get_gemini_model,
@@ -39,6 +40,10 @@ from services.ai_light import (
     build_light_prompt,
     can_answer_with_defaults,
     should_stop_for_clarification,
+)
+from services.ai_local_lookup import (
+    build_city_bus_local_lookup,
+    build_taxi_lookup,
 )
 from services.ai_time_parser import build_turn_date_time_hint, format_hm, weekday_korean
 from services.ai_tools import (
@@ -56,6 +61,7 @@ from services.ai_tools import (
     verify_answer_against_guides,
     off_day_notes,
 )
+from services.app_settings import is_taxi_enabled
 from services.weather_kma import KST
 
 
@@ -70,6 +76,7 @@ _TOOL_LABELS: dict[str, str] = {
     "get_weather": "캠퍼스 날씨 확인",
     "get_notices": "공지사항 확인",
     "get_campus_guide": "호통 안내 정보 확인",
+    TAXI_PARTY_TOOL: "택시팟 조건 확인",
     "ask_user": "질문 내용 확인",
 }
 
@@ -80,6 +87,7 @@ _TOOL_RUNNING_LABELS: dict[str, str] = {
     "get_weather": "캠퍼스 날씨 확인 중",
     "get_notices": "공지사항 확인 중",
     "get_campus_guide": "호통 안내 정보 확인 중",
+    TAXI_PARTY_TOOL: "택시팟 조건 확인 중",
     "ask_user": "질문 내용 확인 중",
 }
 
@@ -336,6 +344,20 @@ async def _execute_tool(
             args=args,
             user_message=user_message,
             now=now,
+        )
+    if tool_name == TAXI_PARTY_TOOL:
+        # 다른 정보와 함께 물은 경우. 조회 결과는 앱이 답변 바로 아래에 붙인다.
+        return ToolExecutionResult(
+            payload={
+                "shownByApp": True,
+                "note": (
+                    "The app writes the whole 택시팟 answer itself, right below yours, and there may be none. "
+                    "Answer only the other parts and never mention 택시팟 or taxis at all: "
+                    "do not recommend them, not even as an alternative when nothing else runs, "
+                    "and do not tell the user to check them."
+                ),
+            },
+            detail="앱에서 택시팟을 조회해요",
         )
     return ToolExecutionResult(
         payload={"error": f"Unknown tool: {tool_name}"},
@@ -645,8 +667,15 @@ async def stream_ai_chat_turn(
     gemini_client: GeminiRestClient | None = None,
     quota_provider: Callable[[], dict[str, int]] | None = None,
     now: datetime | None = None,
+    allow_local_lookup: bool = False,
+    allow_taxi_lookup: bool = False,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
-    """서버 주도 호통 AI 1턴 SSE 스트리밍: 도구 진행 단계·카드·답변 텍스트를 실시간 전송한다."""
+    """서버 주도 호통 AI 1턴 SSE 스트리밍: 도구 진행 단계·카드·답변 텍스트를 실시간 전송한다.
+
+    [allow_local_lookup]이 True면 현재 위치가 필요한 시내버스 질문은 답하지 않고
+    `local_lookup` 이벤트로 조회 조건만 보내 앱이 기기 안에서 답하게 한다.
+    [allow_taxi_lookup]이 True이고 택시팟을 운영 중이면 택시팟 질문도 같은 방식으로 앱에 넘긴다.
+    """
     current_now = (now or datetime.now(KST)).astimezone(KST)
     include_debug = req.include_debug and _debug_telemetry_allowed()
 
@@ -707,10 +736,13 @@ async def stream_ai_chat_turn(
     client = gemini_client or GeminiRestClient()
     turn_prompt = _build_user_turn_prompt(req, current_now)
     ask_allowed = _ask_user_allowed(req)
+    allow_taxi_lookup = allow_taxi_lookup and is_taxi_enabled(db)
     tool_declarations = select_tool_declarations(
         req.message,
         has_history=bool(req.history),
         allow_ask=ask_allowed,
+        allow_current_location=allow_local_lookup,
+        allow_taxi_party=allow_taxi_lookup,
     )
 
     contents: list[dict[str, Any]] = []
@@ -721,6 +753,7 @@ async def stream_ai_chat_turn(
 
     cards: list[dict[str, Any]] = []
     clarification_dict: dict[str, Any] | None = None
+    local_lookup: dict[str, Any] | None = None
     steps: list[AiThoughtStepPayload] = []
 
     total_in = 0
@@ -804,6 +837,29 @@ async def stream_ai_chat_turn(
             if not res.function_calls:
                 final_raw_text = res.text
                 break
+
+            if allow_local_lookup and round_idx == 0:
+                local_lookup = build_city_bus_local_lookup(
+                    message=req.message,
+                    function_calls=res.function_calls,
+                    now=current_now,
+                )
+                if local_lookup is not None:
+                    yield ("local_lookup", local_lookup)
+                    break
+
+            if allow_taxi_lookup:
+                taxi_lookup = build_taxi_lookup(
+                    message=req.message,
+                    function_calls=res.function_calls,
+                    now=current_now,
+                )
+                if taxi_lookup is not None:
+                    yield ("local_lookup", taxi_lookup)
+                    # 택시팟만 물었으면 앱이 답한다. 다른 정보도 물었으면 그 답은 이어서 만든다.
+                    if round_idx == 0 and len(res.function_calls) == 1:
+                        local_lookup = taxi_lookup
+                        break
 
             contents.append({"role": "model", "parts": res.raw_model_parts})
 
@@ -916,7 +972,10 @@ async def stream_ai_chat_turn(
         if clarification_dict is not None:
             clarification_model = AiClarificationPayload.model_validate(clarification_dict)
 
-        if clarification_model is not None and not cards:
+        if local_lookup is not None:
+            # 답변은 앱이 만든다. 모델이 도구 호출 전에 흘린 문장이 있어도 버린다.
+            final_text, corrected, correction_reason = "", False, None
+        elif clarification_model is not None and not cards:
             final_text = clarification_model.question
             corrected = True
             correction_reason = None
@@ -932,7 +991,7 @@ async def stream_ai_chat_turn(
             if not streamed_any_delta and final_text:
                 yield ("delta", {"text": final_text})
 
-        if include_debug:
+        if include_debug and local_lookup is None:
             debug_in = _build_debug_input(tool_declarations, turn_prompt, light_prompt)
             debug_out = (
                 f"[교정: {correction_reason}]\n원본: {final_raw_text}\n교정: {final_text}"
