@@ -108,6 +108,15 @@ def _infer_hour(
     return raw_hour
 
 
+# 글에 적힌 시각("14:05", "오후 2시 반", "두 시"). "2시간"은 제외한다.
+CLOCK_PATTERN = re.compile(
+    r"(?:(오전|오후|아침|저녁|밤|새벽|낮)\s*)?"
+    r"(?:(\d{1,2})\s*:\s*(\d{2})"
+    r"|(\d{1,2})\s*시(?!간)(?:\s*(반|(\d{1,2})\s*분))?"
+    r"|(열두|열한|열|아홉|여덟|일곱|여섯|다섯|네|세|두|한)\s*시(?!간)(?:\s*(반|(\d{1,2})\s*분))?)"
+)
+
+
 def parse_korean_clock(
     base_day: date | datetime,
     raw: str | None,

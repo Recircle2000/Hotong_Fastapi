@@ -26,13 +26,14 @@ from services.ai_cache import (
 )
 from services.ai_gemini import (
     GEMINI_SYSTEM_INSTRUCTION,
+    NEEDS_MORE_ARG,
     GeminiClientError,
     GeminiRestClient,
     get_gemini_model,
     select_tool_declarations,
 )
 from services.ai_guard import record_ai_usage
-from services.ai_guides import load_active_guides_or_empty, record_guide_miss
+from services.ai_guides import record_guide_miss
 from services.ai_light import (
     LIGHT_SYSTEM_INSTRUCTION,
     build_light_prompt,
@@ -187,7 +188,7 @@ def _model_call_args(
 
 # 안내를 찾았지만 물어본 내용이 본문에 없을 때 모델이 쓰는 표현(시스템 프롬프트의 고정 문구와 그 변형)
 _NOT_COVERED_RE = re.compile(
-    r"확인된\s*(?:안내|정보|바)[가는]?\s*없"
+    r"(?:확인|등록)된\s*(?:안내|정보|바)[가는]?\s*없"
     r"|(?:정보|안내)(?:에|에는|에서는)?\s*(?:따로\s*|구체적으로\s*)?"
     r"(?:없|포함되어\s*있지\s*않|명시되어\s*있지\s*않|나와\s*있지\s*않)"
 )
@@ -224,15 +225,18 @@ def _finalize_answer(
             else "답변을 만들지 못했어요. 조금 다르게 다시 물어봐 주세요."
         )
         answer = _strip_invalid_card_markers(raw_text or fallback, cards)
-        return verify_answer_against_cards(answer, cards)
+        cardless = [result for _, result in tool_runs if result.card is None]
+        return verify_answer_against_cards(answer, cards, cardless)
 
     guides = list({g.id: g for _, result in tool_runs for g in result.guides}.values())
+    best_guides = list({g.id: g for _, result in tool_runs for g in result.best_guides}.values())
     answer = _strip_invalid_card_markers(raw_text, cards)
     if not answer:
-        return format_guides_answer(guides), False, None
+        return format_guides_answer(best_guides), False, None
     return verify_answer_against_guides(
         answer,
         guides,
+        best_guides=best_guides,
         question=req.message,
         context_text="\n".join([req.recent_context or "", *(h.text for h in req.history)]),
     )
@@ -257,6 +261,20 @@ def _build_debug_input(
     return text
 
 
+def _drop_empty_args(args: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """모델이 말하지 않았다는 뜻으로 채운 값("none", 00:00, 지금 시각)을 조회 조건에서 뺀다."""
+    empty = {"", "none", "null"}
+    result = {
+        key: value
+        for key, value in args.items()
+        if key != NEEDS_MORE_ARG and (not isinstance(value, str) or value.strip().lower() not in empty)
+    }
+    is_today = str(result.get("date") or now.date().isoformat()) == now.date().isoformat()
+    if result.get("afterTime") == "00:00" or (is_today and result.get("afterTime") == format_hm(now)):
+        del result["afterTime"]
+    return result
+
+
 async def _execute_tool(
     *,
     db: Session,
@@ -273,6 +291,7 @@ async def _execute_tool(
             user_message=user_message,
             allowed=allow_ask and not can_answer_with_defaults(user_message),
         )
+    args = _drop_empty_args(args, now)
     if tool_name == "get_shuttle":
         return run_get_shuttle(
             db=db,
@@ -384,7 +403,6 @@ async def run_ai_chat_turn(
     tool_declarations = select_tool_declarations(
         req.message,
         has_history=bool(req.history),
-        guides=load_active_guides_or_empty(db, current_now),
         allow_ask=ask_allowed,
     )
 
@@ -508,6 +526,7 @@ async def run_ai_chat_turn(
             if len(res.function_calls) == 1 and not cards and should_stop_for_clarification(
                 message=req.message,
                 tool_name=fc.name,
+                args=fc.args,
                 result=exec_res,
             ):
                 break
@@ -515,10 +534,10 @@ async def run_ai_chat_turn(
                 light_prompt = build_light_prompt(
                     message=req.message,
                     tool_name=fc.name,
+                    args=fc.args,
                     result=exec_res,
                     now=current_now,
                     history=req.history,
-                    recent_context=req.recent_context,
                     day_notes=_guide_day_notes(db, req, fc.name, current_now),
                 )
 
@@ -691,7 +710,6 @@ async def stream_ai_chat_turn(
     tool_declarations = select_tool_declarations(
         req.message,
         has_history=bool(req.history),
-        guides=load_active_guides_or_empty(db, current_now),
         allow_ask=ask_allowed,
     )
 
@@ -878,6 +896,7 @@ async def stream_ai_chat_turn(
             if len(res.function_calls) == 1 and not cards and should_stop_for_clarification(
                 message=req.message,
                 tool_name=fc.name,
+                args=fc.args,
                 result=exec_res,
             ):
                 break
@@ -885,10 +904,10 @@ async def stream_ai_chat_turn(
                 light_prompt = build_light_prompt(
                     message=req.message,
                     tool_name=fc.name,
+                    args=fc.args,
                     result=exec_res,
                     now=current_now,
                     history=req.history,
-                    recent_context=req.recent_context,
                     day_notes=_guide_day_notes(db, req, fc.name, current_now),
                 )
 

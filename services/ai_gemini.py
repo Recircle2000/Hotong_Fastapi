@@ -3,13 +3,11 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
-
-from services.ai_guides import Guide
 
 
 logger = logging.getLogger(__name__)
@@ -22,19 +20,24 @@ DEFAULT_AISTUDIO_MODEL = "gemini-3.1-flash-lite-preview"
 DEFAULT_GEMINI_MODEL = DEFAULT_VERTEX_MODEL
 GEMINI_API_BASE = VERTEX_GEMINI_API_BASE
 
-# 도구 설명에 싣는 안내 제목 수 상한 (프롬프트 토큰 제한)
-MAX_GUIDE_INDEX = 40
-
 # 100% 고정 영문 시스템 프롬프트 (~120토큰) -> Gemini 자동 프리픽스 캐싱 극대화
+# 모델이 조회 도구를 부르며 "이 조회 하나로 답할 수 있는지"를 직접 표시하는 인자
+NEEDS_MORE_ARG = "needsMore"
+
 GEMINI_SYSTEM_INSTRUCTION = (
     "You are Hotong, the Hoseo University campus transport and life assistant.\n"
-    "- Reply in natural, friendly Korean 해요체 (usually 2-3 short sentences, conversational rather than robotic).\n"
+    "- Reply in natural, friendly Korean 해요체 (1-3 short sentences; one is enough when it answers).\n"
     "- Always call the relevant tool(s) for shuttle, city bus, subway, weather, notices, or campus/FAQ guides (fares, boarding rules, academic calendar/semester start dates, stop locations, app usage); "
     "never guess times, routes, live locations, forecasts, fares, or policies.\n"
     "- Continue the conversation naturally using prior turns and [RecentShown] if present "
     "(resolve follow-ups like '그거', '두 번째', '내려서', '그때', '반대로'); "
     "omit unspecified optional arguments when starting a new topic. "
-    "Use 24h HH:mm for times and yyyy-MM-dd for dates. Never echo [Now] or [RecentShown].\n"
+    "Use 24h HH:mm for times and yyyy-MM-dd for dates. "
+    "Read the question as one trip: work out when, from where and to where, and pass that to every transport tool. "
+    "When one ride connects to another, look up the first ride, then look up the next one from its arrival time. "
+    "Set needsMore to true when this lookup alone cannot fully answer: the user also wants a connecting ride, another option, "
+    "topic or date, or named no transport mode so another should be tried if this finds nothing. Otherwise false. "
+    "Never echo [Now] or [RecentShown].\n"
     "- Ground your answer strictly in tool results. If empty or failed, state it honestly. "
     "If a guide does not state what was asked (e.g. cash, outsiders, wheelchair, a phone number), say '확인된 안내가 없어요'; "
     "never infer restrictions or add contacts, places, or procedures it does not state.\n"
@@ -45,10 +48,41 @@ GEMINI_SYSTEM_INSTRUCTION = (
     "- When answering with 2+ tools, write a separate short paragraph per topic and put its marker on its own line right after that paragraph (do not group markers at the end): "
     "[[card:shuttle]], [[card:city_bus]], [[card:subway]], [[card:weather]], [[card:notices]], or [[card:shuttle_stations]]. "
     "Never invent other [[card:...]] markers, and never output a card marker for FAQ/text-only answers.\n"
-    "- For transport, highlight the best/first match clearly (including arrival time when available) "
-    "and naturally mention the next option or key context if helpful.\n"
-    "- Stay focused on the user's question without robotic filler closings."
+    "- For transport, the app shows the timetable card with your answer, so never read out its list. "
+    "Say only the one departure that answers the question (with arrival time when available; one per direction or ride if several apply) "
+    "and anything the card cannot show, such as a reason, a caution or how to connect.\n"
+    "- Stay warm and natural. Stop once answered: no filler such as '참고하세요' or '시간표를 확인해 보세요'."
 )
+
+# 선택 인자로 두면 모델이 사용자가 말한 시각("오후", "2시쯤")이나 장소를 자주 빠뜨려서,
+# 말하지 않았을 때도 "none"으로 꼭 채우게 한다. 문장마다 규칙을 더하는 대신 이 방식을 쓴다.
+_AFTER_TIME = {
+    "type": "STRING",
+    "description": (
+        "Earliest departure, 24h HH:mm, worked out from any time words the user used, exact or vague. "
+        "The time itself is included, so for the ride after one already shown, use one minute later. "
+        "'none' if the user gave no time; never fill in the current time."
+    ),
+}
+
+_BEFORE_TIME = {
+    "type": "STRING",
+    "description": "Latest departure 24h HH:mm, only when the user set an upper limit. A single time, even a rough one, goes in afterTime alone.",
+}
+_AFTER_TIME_WITH_RIDE = {
+    **_AFTER_TIME,
+    "description": (
+        f"{_AFTER_TIME['description']} If the user takes another ride to the station first, "
+        "call that tool alone first and put its arrival time here."
+    ),
+}
+_TRAVEL_DATE = {
+    "type": "STRING",
+    "description": (
+        "Travel date yyyy-MM-dd. Keep the day from earlier turns when the user moves on to another time. "
+        "'none' if no day was ever given."
+    ),
+}
 
 # 슬림 도구 스키마 정의 (3B용 장황한 예시 문구 제거)
 TOOL_DECLARATIONS: dict[str, dict[str, Any]] = {
@@ -61,13 +95,24 @@ TOOL_DECLARATIONS: dict[str, dict[str, Any]] = {
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "origin": {"type": "STRING", "description": "Origin station (omit for default campus)."},
-                "destination": {"type": "STRING", "description": "Destination station/place."},
+                "origin": {
+                    "type": "STRING",
+                    "description": (
+                        "Where the user boards, including a station they get off at first. 'none' if not said."
+                    ),
+                },
+                "destination": {
+                    "type": "STRING",
+                    "description": (
+                        "Where the user gets off, including the station of a ride they take next. 'none' if not said."
+                    ),
+                },
                 "date": {"type": "STRING", "description": "Date yyyy-MM-dd (omit for today)."},
-                "afterTime": {"type": "STRING", "description": "Earliest departure 24h HH:mm."},
-                "beforeTime": {"type": "STRING", "description": "Latest departure 24h HH:mm."},
+                "afterTime": _AFTER_TIME,
+                "beforeTime": _BEFORE_TIME,
                 "arriveBy": {"type": "STRING", "description": "Arrival deadline 24h HH:mm."},
             },
+            "required": ["origin", "destination", "afterTime"],
         },
     },
     "get_city_bus": {
@@ -94,11 +139,24 @@ TOOL_DECLARATIONS: dict[str, dict[str, Any]] = {
             "type": "OBJECT",
             "properties": {
                 "stationName": {"type": "STRING", "description": "아산 or 천안."},
-                "direction": {"type": "STRING", "enum": ["상행", "하행"], "description": "상행(서울) or 하행(신창)."},
-                "dayType": {"type": "STRING", "enum": ["평일", "주말"], "description": "Day type."},
-                "afterTime": {"type": "STRING", "description": "24h HH:mm."},
+                "direction": {
+                    "type": "STRING",
+                    "enum": ["상행", "하행", "양방향"],
+                    "description": (
+                        "상행(서울) or 하행(신창), only when the user's words, destination or earlier turns decide it. "
+                        "Otherwise 양방향; never pick one side by guess."
+                    ),
+                },
+                "date": _TRAVEL_DATE,
+                "dayType": {
+                    "type": "STRING",
+                    "enum": ["평일", "주말"],
+                    "description": "Only for a general 평일 or 주말 timetable without a specific date.",
+                },
+                "afterTime": _AFTER_TIME_WITH_RIDE,
                 "beforeTime": {"type": "STRING", "description": "24h HH:mm."},
             },
+            "required": ["direction", "date", "afterTime"],
         },
     },
     "get_weather": {
@@ -127,9 +185,7 @@ TOOL_DECLARATIONS: dict[str, dict[str, Any]] = {
     "get_campus_guide": {
         "name": "get_campus_guide",
         "description": (
-            "Get shuttle boarding stop locations (all or specific station) or campus/Hotong FAQ "
-            "(shuttle fare, boarding rules, academic calendar/semester shuttle start dates, "
-            "general weekend/vacation policy, lost items, bus route roles and travel time, transfers, taxi pot/app guide). "
+            "Get shuttle boarding stop locations or campus/Hotong FAQ. The server finds the guides by topic. "
             "Also call it when the user lost something, needs a contact, wants to split a taxi fare, or compares bus travel times. "
             "For whether shuttles run on a specific day, use get_shuttle instead."
         ),
@@ -147,26 +203,27 @@ TOOL_DECLARATIONS: dict[str, dict[str, Any]] = {
                         "city_bus_guide",
                         "transfer_guide",
                         "app_guide",
+                        "lost_contact",
+                        "other",
                     ],
-                    "description": "Topic category. Use shuttle_stations for boarding stop locations.",
-                },
-                "guideIds": {
-                    "type": "ARRAY",
-                    "items": {"type": "INTEGER"},
                     "description": (
-                        "Ids from the guide list whose title covers the exact subject asked (max 3). "
-                        "Pass [] when no title does; never pick a merely related one "
-                        "(lost items or a semester start date are not covered by app settings or holiday operation). "
-                        "If the question is ambiguous between titles (e.g. bus-to-bus or bus-to-train transfer), pass all of them."
+                        "shuttle_stations: where to board. "
+                        "academic_calendar: semester start, course registration. "
+                        "shuttle_policy: weekend/vacation operation, 통학버스. "
+                        "city_bus_guide: which bus to take, fare, travel time. "
+                        "transfer_guide: between campuses, KTX, Line 1, buses. "
+                        "app_guide: app settings, 택시팟. "
+                        "lost_contact: lost items on any transport, phone numbers, reporting errors. "
+                        "other: none of these."
                     ),
                 },
                 "query": {
                     "type": "STRING",
-                    "description": "Always set: 2-4 Korean topic keywords. Never include names, phone numbers, or other personal details.",
+                    "description": "2-4 Korean topic keywords. Never include names, phone numbers, or other personal details.",
                 },
                 "stationName": {"type": "STRING", "description": "Specific shuttle station name when asking where to board."},
             },
-            "required": ["guideIds", "query"],
+            "required": ["topic", "query"],
         },
     },
     # 프리픽스 캐시를 지키려고 항상 마지막에 둔다.
@@ -176,7 +233,7 @@ TOOL_DECLARATIONS: dict[str, dict[str, Any]] = {
             "Ask one short clarifying question with tappable choices, instead of any other tool. "
             "Use ONLY when the transport mode, place, or topic is unknown and neither [RecentShown] nor prior turns settle it. "
             "Never use it for a missing origin, destination, station, direction, or date when the mode or topic is named; "
-            "those have defaults."
+            "those tools have defaults or ask by themselves."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -240,32 +297,46 @@ def get_gemini_model() -> str:
     return DEFAULT_AISTUDIO_MODEL if get_gemini_provider() == "aistudio" else DEFAULT_VERTEX_MODEL
 
 
+def _with_needs_more(declaration: dict[str, Any]) -> dict[str, Any]:
+    """조회 도구마다 더 찾아봐야 하는지를 꼭 표시하게 한다."""
+    parameters = declaration["parameters"]
+    return {
+        **declaration,
+        "parameters": {
+            **parameters,
+            "properties": {
+                **parameters["properties"],
+                NEEDS_MORE_ARG: {"type": "BOOLEAN", "description": "Is this lookup alone not enough?"},
+            },
+            "required": [*parameters.get("required", []), NEEDS_MORE_ARG],
+        },
+    }
+
+
 def select_tool_declarations(
     message: str,
     *,
     has_history: bool,
-    guides: Sequence[Guide] = (),
     allow_ask: bool = True,
 ) -> list[dict[str, Any]]:
     """모든 호통 도구 스키마를 항상 동일 순서로 고정 주입한다.
 
     키워드 누락으로 도구가 빠지는 문제("비가 올지도" 등)를 원천 차단하고,
     시스템 프롬프트 + 도구 스키마 프리픽스를 고정해 Vertex AI 자동 캐시 적중률을 높인다.
-    [guides]의 제목 목록은 관리자가 안내를 고칠 때만 바뀌므로 프리픽스 캐시를 해치지 않는다.
+    안내(FAQ)는 주제만 고르게 하고 서버가 찾으므로, 안내가 늘어도 스키마는 커지지 않는다.
     [allow_ask]가 False면 방금 되물었거나 조건이 이미 정해진 턴이므로 역질문 도구를 뺀다.
     """
     _ = (message, has_history)
-    tools = [t for name, t in TOOL_DECLARATIONS.items() if allow_ask or name != "ask_user"]
-    if not guides:
-        return tools
-    guide_list = "\n".join(f"{g.id}: {g.title}" for g in guides[:MAX_GUIDE_INDEX])
-    guide_tool = TOOL_DECLARATIONS["get_campus_guide"]
     return [
-        {**tool, "description": f"{tool['description']}\nGuide list (id: title):\n{guide_list}"}
-        if tool is guide_tool
-        else tool
-        for tool in tools
+        t if name == "ask_user" else _with_needs_more(t)
+        for name, t in TOOL_DECLARATIONS.items()
+        if allow_ask or name != "ask_user"
     ]
+
+
+def _tool_config(disable_tool_calling: bool) -> dict[str, Any]:
+    """기본(AUTO)에서는 모델이 필수 인자를 빼먹을 수 있어, 스키마를 지킨 호출만 만들게 한다. 글로 답할 수도 있다."""
+    return {"functionCallingConfig": {"mode": "NONE" if disable_tool_calling else "VALIDATED"}}
 
 
 class GeminiRestClient:
@@ -312,8 +383,7 @@ class GeminiRestClient:
         }
         if tool_declarations:
             body["tools"] = [{"functionDeclarations": tool_declarations}]
-            if disable_tool_calling:
-                body["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
+            body["toolConfig"] = _tool_config(disable_tool_calling)
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -412,8 +482,7 @@ class GeminiRestClient:
         }
         if tool_declarations:
             body["tools"] = [{"functionDeclarations": tool_declarations}]
-            if disable_tool_calling:
-                body["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
+            body["toolConfig"] = _tool_config(disable_tool_calling)
 
         text_chunks: list[str] = []
         fn_calls: list[GeminiFunctionCall] = []
