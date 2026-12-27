@@ -1,10 +1,11 @@
 from fastapi import APIRouter, HTTPException, Depends, WebSocket, WebSocketDisconnect, Query
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 import httpx
 import os
 import asyncio
 import json
-from typing import List, Dict, Set, Optional
+from typing import List, Dict, Set, Optional, Tuple
 from dotenv import load_dotenv
 import logging
 from utils.redis_client import REDIS_ENABLED, get_cache, set_cache
@@ -22,6 +23,19 @@ BASE_URL = "http://swopenAPI.seoul.go.kr/api/subway"
 
 # 캐시 만료 시간 (초)
 SUBWAY_CACHE_TTL = 10  # 30초마다 업데이트
+
+# 매일 받는 시간표: (역, 방향, 요일)
+ScheduleKey = Tuple[str, str, str]
+SCHEDULE_LINE = "1호선"
+SCHEDULE_PAGE_SIZE = 100
+SCHEDULE_KEYS: List[ScheduleKey] = [
+    (station, direction, day_type)
+    for station in ("천안", "아산")
+    for direction in ("상행", "하행")
+    for day_type in ("평일", "주말")
+]
+# 받지 못한 시간표를 다시 받는 간격 (분)
+SCHEDULE_RETRY_MINUTES = (5, 10, 30, 60)
 
 # 웹소켓 연결 관리
 active_connections: Set[WebSocket] = set()
@@ -241,7 +255,7 @@ async def fetch_train_schedule(line_name: str, station_name: str, direction: str
     encoded_station = station_name
     # URL 구성 (슬래시 개수 엄수)
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    url = f"http://openapi.seoul.go.kr:8088/{SEOUL_SUBWAY_KEY}/json/getTrainSch/1/100//N/{direction}/{day_type}/{line_name}//{encoded_station}///////{now_str}"
+    url = f"http://openapi.seoul.go.kr:8088/{SEOUL_SUBWAY_KEY}/json/getTrainSch/1/{SCHEDULE_PAGE_SIZE}//N/{direction}/{day_type}/{line_name}//{encoded_station}///////{now_str}"
     
     client = get_http_client()
     try:
@@ -252,121 +266,164 @@ async def fetch_train_schedule(line_name: str, station_name: str, direction: str
         logging.error(f"Failed to fetch schedule for {station_name} {direction} {day_type}: {e}")
         return None
 
+def parse_schedule_items(data, station: str, direction: str, day_type: str) -> List[SubwaySchedule]:
+    """응답에서 시간표를 읽는다. 비었거나 일부만 온 응답이면 빈 리스트를 반환해 기존 시간표를 지우지 않게 한다."""
+    items, total = [], 0
+    try:
+        if "response" in data:
+            body = data["response"]["body"]
+            items, total = body["items"]["item"], body.get("totalCount")
+        elif "getTrainSch" in data:
+            items, total = data["getTrainSch"]["row"], data["getTrainSch"].get("list_total_count")
+        if isinstance(items, dict):
+            items = [items]
+        items = [item for item in items if item.get("trainno") or item.get("trainNo")]
+        expected = min(int(total or 0), SCHEDULE_PAGE_SIZE)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return []
+    if len(items) < expected:
+        logging.warning(f"Incomplete schedule for {station} {direction} {day_type}: {len(items)}/{expected}")
+        return []
+    return [
+        SubwaySchedule(
+            train_no=item.get("trainno") or item.get("trainNo"),
+            up_down_type=direction,
+            day_type=day_type,
+            line_name=item.get("lineNm") or SCHEDULE_LINE,
+            branch_name=item.get("brlnNm"),
+            station_name=station,
+            departure_station=item.get("dptreStnNm"),
+            arrival_station=item.get("arvlStnNm"),
+            departure_time=item.get("trainDptreTm"),
+            arrival_time=item.get("trainArvlTm"),
+            is_express=is_express_train(item.get("trainno") or item.get("trainNo")),
+        )
+        for item in items
+    ]
+
+
+def get_missing_schedule_keys() -> List[ScheduleKey]:
+    """DB에 한 편도 없는 시간표(역·방향·요일)를 찾는다."""
+    db: Session = SessionLocal()
+    try:
+        saved = {
+            tuple(row)
+            for row in db.query(
+                SubwaySchedule.station_name, SubwaySchedule.up_down_type, SubwaySchedule.day_type
+            ).distinct()
+        }
+    finally:
+        db.close()
+    return [key for key in SCHEDULE_KEYS if key not in saved]
+
+
+def save_schedule(key: ScheduleKey, schedules: List[SubwaySchedule]) -> None:
+    """시간표 하나만 새로 받은 내용으로 바꾼다. 실패하면 되돌려 기존 시간표를 남긴다."""
+    station, direction, day_type = key
+    db: Session = SessionLocal()
+    try:
+        if db.get_bind().dialect.name == "postgresql":
+            # 같은 DB를 쓰는 서버들이 동시에 갱신해도 시간표가 두 벌 들어가지 않게 한다.
+            db.execute(text("select pg_advisory_xact_lock(hashtextextended('subway_schedules', 0))"))
+        db.query(SubwaySchedule).filter(
+            SubwaySchedule.station_name == station,
+            SubwaySchedule.up_down_type == direction,
+            SubwaySchedule.day_type == day_type,
+        ).delete(synchronize_session=False)
+        db.bulk_save_objects(schedules)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def cache_cheonan_starting_trains() -> None:
+    """천안에서 출발하는 상행 열차 번호를 오늘 요일에 맞춰 캐싱한다."""
+    db: Session = SessionLocal()
+    try:
+        starting_ids = get_cheonan_starting_ids(db)
+    finally:
+        db.close()
+    set_cache("subway:cheonan_starting_trains", starting_ids, 86400)  # 24시간 유지
+    logging.info(f"Cached {len(starting_ids)} Cheonan starting trains.")
+
+
+async def refresh_schedules(keys: List[ScheduleKey]) -> List[ScheduleKey]:
+    """시간표를 하나씩 받아 바꾸고, 받지 못한 시간표를 반환한다."""
+    failed = []
+    for key in keys:
+        station, direction, day_type = key
+        try:
+            data = await fetch_train_schedule(SCHEDULE_LINE, station, direction, day_type)
+            schedules = parse_schedule_items(data, station, direction, day_type)
+            if schedules:
+                save_schedule(key, schedules)
+            else:
+                failed.append(key)
+        except Exception as e:
+            logging.error(f"Failed to update schedule for {station} {direction} {day_type}: {e}")
+            failed.append(key)
+        # API 호출 간격 조절 (과부하 방지)
+        await asyncio.sleep(1)
+
+    logging.info(f"Subway schedule updated: {len(keys) - len(failed)}/{len(keys)}")
+    if len(failed) < len(keys):
+        try:
+            cache_cheonan_starting_trains()
+        except Exception as e:
+            logging.error(f"Failed to cache Cheonan starting trains: {e}")
+    return failed
+
+
+async def refresh_schedules_with_retry(keys: List[ScheduleKey]) -> List[ScheduleKey]:
+    """받지 못한 시간표만 몇 분 뒤 다시 받는다. 끝내 못 받으면 기존 시간표를 그대로 둔다."""
+    failed = await refresh_schedules(keys)
+    for minutes in SCHEDULE_RETRY_MINUTES:
+        if not failed:
+            break
+        logging.warning(f"Retrying {len(failed)} subway schedules in {minutes} minutes: {failed}")
+        await asyncio.sleep(minutes * 60)
+        failed = await refresh_schedules(failed)
+    if failed:
+        logging.error(f"Subway schedules still not updated, keeping existing data: {failed}")
+    return failed
+
+
 async def update_schedule_cache_daily():
     """
-    24시간마다 역 별 기차 시간표를 캐싱합니다.
+    매일 02:00에 역 별 기차 시간표를 새로 받습니다.
     천안, 아산 / 평일, 주말 / 상행, 하행
     """
-    first_run = True
-    
+    try:
+        # 서버를 켤 때는 비어 있는 시간표만 채운다.
+        keys = get_missing_schedule_keys()
+        if keys:
+            logging.warning(f"Missing subway schedules on startup: {keys}")
+        else:
+            logging.info("Skipping initial subway schedule update because all schedules exist.")
+    except Exception as e:
+        logging.error(f"Startup DB check failed: {e}")
+        keys = []
+
     while True:
-        should_update = True
-        
-        # 첫 실행 시 DB에 데이터가 있는지 확인
-        if first_run:
-            db_check = SessionLocal()
-            try:
-                if db_check.query(SubwaySchedule).first():
-                    logging.info("✅ 기존 지하철 시간표 데이터 존재. 시작 시 중복 업데이트 건너뜀.")
-                    should_update = False
-            except Exception as e:
-                logging.error(f"Startup DB check failed: {e}")
-            finally:
-                db_check.close()
-            first_run = False
-            
         try:
-            stations = []
-            if should_update:
-                logging.info("Starting daily subway schedule update...")
-                
-                stations = ["천안", "아산"]
-            else:
-                logging.info("Skipping initial daily subway schedule update because schedule data already exists.")
-            directions = ["상행", "하행"]
-            day_types = ["평일", "주말"]
-            line_name = "1호선" # 천안/아산은 1호선
-            
-            new_schedules = []
-            
-            for station in stations:
-                for direction in directions:
-                    for day in day_types:
-                        data = await fetch_train_schedule(line_name, station, direction, day)
-                        
-                        items = []
-                        # 데이터 구조 파싱 (User provided structure vs Standard API fallback)
-                        if data:
-                            if "response" in data and "body" in data["response"]:
-                                body = data["response"]["body"]
-                                if "items" in body and "item" in body["items"]:
-                                    items = body["items"]["item"]
-                            elif "getTrainSch" in data and "row" in data["getTrainSch"]:
-                                items = data["getTrainSch"]["row"]
-                        
-                        if items:
-                            for item in items:
-                                train_no = item.get("trainno") or item.get("trainNo")
-                                if not train_no:
-                                    continue
-                                    
-                                schedule = SubwaySchedule(
-                                    train_no=train_no,
-                                    up_down_type=item.get("upbdnbSe") or direction,
-                                    day_type=item.get("wkndSe") or day,
-                                    line_name=item.get("lineNm") or line_name,
-                                    branch_name=item.get("brlnNm"),
-                                    station_name=item.get("stnNm") or station,
-                                    departure_station=item.get("dptreStnNm"),
-                                    arrival_station=item.get("arvlStnNm"),
-                                    departure_time=item.get("trainDptreTm"),
-                                    arrival_time=item.get("trainArvlTm"),
-                                    is_express=is_express_train(train_no)
-                                )
-                                new_schedules.append(schedule)
-                        
-                        # API 호출 간격 조절 (과부하 방지: 5초)
-                        await asyncio.sleep(1)
-
-            if new_schedules:
-                db: Session = SessionLocal()
-                try:
-                    # 기존 데이터 삭제 (테이블 전체 삭제가 부담스러우면 조건부 삭제 고려 가능하나, 
-                    # 24시간 주기 갱신이면 전체 갱신이 깔끔)
-                    # "db초기화는 절대로 하면 안됨" -> 스키마 초기화 금지. 데이터 갱신은 OK.
-                    db.query(SubwaySchedule).delete()
-                    db.bulk_save_objects(new_schedules)
-                    db.commit()
-                    logging.info(f"Subway schedule updated. Total records: {len(new_schedules)}")
-
-                    # [User Request]: 천안 출발/신창 기점 차량 Redis 캐싱
-                    # arrival_time이 없고(None or ""), 상행, departure_station이 "천안"
-                    # [User Request]: 현재 요일에 맞춰 평일/주말 필터링 추가
-                    cheonan_starting_ids = get_cheonan_starting_ids(db)
-
-                    set_cache("subway:cheonan_starting_trains", cheonan_starting_ids, 86400) # 24시간 유지
-                    logging.info(f"Cached {len(cheonan_starting_ids)} Cheonan starting trains.")
-                except Exception as db_e:
-                    db.rollback()
-                    logging.error(f"Database error during schedule update: {db_e}")
-                finally:
-                    db.close()
-            elif should_update:
-                logging.warning("No schedule data fetched.")
-
+            if keys:
+                await refresh_schedules_with_retry(keys)
         except Exception as e:
             logging.error(f"Error in daily schedule update: {e}")
-        
-        # 다음 날 02:00까지 대기
 
+        # 다음 날 02:00까지 대기
         now = datetime.now()
         next_run = now.replace(hour=2, minute=0, second=0, microsecond=0)
         if now >= next_run:
             next_run += timedelta(days=1)
-        
+
         sleep_seconds = (next_run - now).total_seconds()
         logging.info(f"Next schedule update at {next_run} (in {sleep_seconds} seconds)")
         await asyncio.sleep(sleep_seconds)
+        keys = SCHEDULE_KEYS
 
 # Global task references to prevent duplicate execution
 subway_cache_task: Optional[asyncio.Task] = None
