@@ -21,6 +21,9 @@ from services.weather_kma import KST
 logger = logging.getLogger(__name__)
 
 MAX_GUIDE_RESULTS = 3
+# 모델에 넘기는 안내 수와, 단어가 맞지 않아도 같은 주제라서 덧붙이는 본문의 길이 한도
+MAX_GUIDE_CANDIDATES = 6
+_MAX_TOPIC_EXTRA_CHARS = 1200
 MISS_RETENTION_DAYS = 90
 _MISS_QUERY_MAX_LENGTH = 80
 
@@ -36,6 +39,9 @@ _OTHER_TRANSPORT_RE = re.compile(r"시내\s*버스|지하철|1호선|전철|택�
 _SHUTTLE_CATEGORIES = {"shuttle_fare", "boarding_rules", "shuttle_policy"}
 # 비활성·미작성일 때 다른 카테고리로 대신 답하면 오답이 되기 쉬운 주제
 STRICT_TOPICS = {"shuttle_fare", "boarding_rules", "academic_calendar"}
+# 분실물·문의처 안내는 교통수단별 카테고리에 흩어져 있어 제목과 키워드로 모은다.
+LOST_CONTACT_TOPIC = "lost_contact"
+_LOST_CONTACT_RE = re.compile(r"분실|유실|잃어버|문의|연락처|고객센터|제보")
 
 
 @dataclass(frozen=True)
@@ -94,22 +100,6 @@ def guides_version_hash(guides: list[Guide]) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
 
 
-def pick_guides_by_id(guides: list[Guide], raw_ids: object) -> list[Guide]:
-    """모델이 고른 id 순서대로 안내를 반환한다. 목록에 없는 id는 버린다."""
-    if not isinstance(raw_ids, (list, tuple)):
-        raw_ids = [raw_ids]
-    by_id = {g.id: g for g in guides}
-    picked: list[Guide] = []
-    for raw in raw_ids:
-        try:
-            guide = by_id.get(int(raw))
-        except (TypeError, ValueError):
-            continue
-        if guide is not None and guide not in picked:
-            picked.append(guide)
-    return picked[:MAX_GUIDE_RESULTS]
-
-
 def _tokenize(text: str) -> list[str]:
     out: list[str] = []
     for tok in re.findall(r"[가-힣a-zA-Z0-9]+", (text or "").lower()):
@@ -139,7 +129,7 @@ def _token_weight(token: str, guide: Guide) -> int:
 
 
 def search_guides(guides: list[Guide], *, text: str, topic: str) -> list[Guide]:
-    """모델이 id를 고르지 못했을 때 쓰는 단어 일치 검색.
+    """단어 일치 검색. 가장 잘 맞는 안내부터 반환한다.
 
     여러 안내에 흔한 단어일수록 점수를 낮추고, 단어가 하나도 맞지 않으면 topic이 같아도 제외한다.
     """
@@ -172,6 +162,35 @@ def search_guides(guides: list[Guide], *, text: str, topic: str) -> list[Guide]:
     )
     cutoff = ranked[0][0] * 0.6
     return [g for score, g in ranked if score >= cutoff][:MAX_GUIDE_RESULTS]
+
+
+def _in_topic(guide: Guide, topic: str) -> bool:
+    if topic == LOST_CONTACT_TOPIC:
+        return bool(_LOST_CONTACT_RE.search(" ".join((guide.title, *guide.keywords))))
+    return guide.category == topic
+
+
+def find_guides(guides: list[Guide], *, text: str, topic: str) -> tuple[list[Guide], list[Guide]]:
+    """모델이 고른 주제와 질문의 단어로 안내를 찾아 (모델에 넘길 후보, 가장 잘 맞는 안내)를 반환한다.
+
+    단어가 맞는 안내를 앞에 두고 같은 주제의 나머지를 덧붙인다. "지갑 놓고 내렸어"처럼 안내에 없는
+    말로 물어도 후보에 들고, 그중 무엇이 답인지는 모델이 본문을 보고 고른다.
+    """
+    if _OTHER_TRANSPORT_RE.search(text) and "셔틀" not in text and topic in _SHUTTLE_CATEGORIES:
+        topic = ""
+    if topic == LOST_CONTACT_TOPIC:
+        guides = [g for g in guides if _in_topic(g, topic)]
+    best = search_guides(guides, text=text, topic=topic)
+    candidates = list(best)
+    extra_chars = 0
+    for guide in guides:
+        if guide in best or not _in_topic(guide, topic):
+            continue
+        extra_chars += len(guide.content)
+        if len(candidates) >= MAX_GUIDE_CANDIDATES or extra_chars > _MAX_TOPIC_EXTRA_CHARS:
+            break
+        candidates.append(guide)
+    return candidates, best or candidates[:1]
 
 
 def sanitize_miss_query(raw: object) -> str:

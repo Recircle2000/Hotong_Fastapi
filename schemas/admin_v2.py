@@ -159,6 +159,24 @@ class AdminAppSettingsUpdateRequest(BaseModel):
     ai_app_check_mode: AdminAiAppCheckMode | None = None
 
 
+class AdminAiModelUsage(BaseModel):
+    model: str
+    question_count: int = 0
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    output_tokens: int = 0
+    estimated_cost_krw: float = 0
+
+
+class AdminAiHandlingCounts(BaseModel):
+    """Decision 2가 읽은 질문을 처리한 방식별 횟수."""
+
+    sentence: int = 0
+    light: int = 0
+    app: int = 0
+    passed: int = 0
+
+
 class AdminAiUsageResponse(BaseModel):
     year_month: str
     request_count: int = 0
@@ -172,6 +190,9 @@ class AdminAiUsageResponse(BaseModel):
     ai_enabled: bool = False
     ai_app_check_mode: AdminAiAppCheckMode = "monitor"
     updated_at: datetime | None = None
+    # 이 서버의 Redis에 쌓은 기록이라 위 총계(DB)와 다를 수 있다. Redis를 쓸 수 없으면 null.
+    models: list[AdminAiModelUsage] | None = None
+    handling: AdminAiHandlingCounts | None = None
 
 
 class AdminTaxiPartyCancelRequest(BaseModel):

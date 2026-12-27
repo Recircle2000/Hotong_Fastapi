@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -41,8 +42,11 @@ class AiChatRequest(BaseModel):
     @field_validator("message")
     @classmethod
     def strip_message(cls, value: str) -> str:
-        # 연속 공백이 길면 시각 파서 정규식이 느려지므로 하나로 줄인다.
-        cleaned = " ".join(value.split())
+        # 연속 공백이 길면 시각 파서 정규식이 느려지므로 하나로 줄이되,
+        # 선택 조건 구분자("\n(조건)")를 위한 줄바꿈은 유지한다.
+        cleaned = re.sub(r"[ \t\r\f\v]+", " ", value).strip()
+        cleaned = re.sub(r" *\n *", "\n", cleaned)
+        cleaned = re.sub(r"\n{2,}", "\n", cleaned)
         if not cleaned:
             raise ValueError("message is empty")
         return cleaned

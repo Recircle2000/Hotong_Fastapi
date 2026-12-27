@@ -10,6 +10,7 @@ import {
 } from "../lib/api";
 import type {
   AdminAiAppCheckMode,
+  AdminAiHandlingCounts,
   AdminAiUsage,
   AdminAppSettings,
 } from "../lib/types";
@@ -24,6 +25,23 @@ const APP_CHECK_OPTIONS: Array<{
   { value: "monitor", label: "관찰 (monitor)", desc: "토큰 누락·오류를 로그로만 기록하고 요청은 통과시킵니다." },
   { value: "enforce", label: "강제 (enforce)", desc: "유효한 Firebase App Check 토큰이 없으면 401로 차단합니다." },
 ];
+
+const HANDLINGS: Array<{ key: keyof AdminAiHandlingCounts; label: string; desc: string }> = [
+  { key: "sentence", label: "서버 문장으로 답변", desc: "Decision 2가 이해하고 서버가 문장을 씀" },
+  { key: "light", label: "문장만 Gemini가 작성", desc: "Decision 2가 이해하고 조회까지 마침" },
+  { key: "app", label: "앱에서 답변", desc: "현재 위치 시내버스, 택시팟" },
+  { key: "passed", label: "Gemini가 처음부터", desc: "Decision 2가 확신하지 못해 넘김" },
+];
+
+const MODEL_NAMES: Record<string, string> = {
+  "gemini-decision-2": "Gemini Decision 2",
+  "gemini-3.1-flash-lite": "Gemini 3.1 Flash-Lite",
+  "gemini-3.1-flash-lite-preview": "Gemini 3.1 Flash-Lite",
+};
+
+function formatCost(krw: number) {
+  return `${krw.toLocaleString("ko-KR", { maximumFractionDigits: 1 })}원`;
+}
 
 export function AiSettingsPage() {
   useDocumentTitle("호통 AI 운영 설정");
@@ -122,6 +140,9 @@ export function AiSettingsPage() {
   const enabled = settings?.ai_enabled ?? false;
   const spent = usage?.estimated_cost_krw ?? 0;
   const budget = usage?.monthly_budget_krw ?? settings?.ai_monthly_budget_krw ?? 12000;
+  const models = usage?.models ?? null;
+  const handling = usage?.handling ?? null;
+  const handledTotal = handling ? HANDLINGS.reduce((sum, item) => sum + handling[item.key], 0) : 0;
   const pct = budget > 0 ? Math.min(100, Math.round((spent / budget) * 100)) : 100;
 
   return (
@@ -240,7 +261,76 @@ export function AiSettingsPage() {
           </div>
         </section>
 
-        {/* 3. 예산·보안 한도 설정 */}
+        {/* 3. 모델별 사용량 */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="text-base font-semibold text-slate-900">모델별 사용량</h2>
+          <p className="mt-0.5 text-xs text-slate-500">
+            이 서버가 기록을 시작한 뒤부터 센 값이라 월간 사용량과 다를 수 있습니다. 월간 사용량의 입력 토큰에는
+            Decision 2 토큰이 같은 값의 Gemini 3.1 토큰으로 바뀌어 더해집니다.
+          </p>
+          {models === null ? (
+            <p className="mt-4 text-sm text-slate-500">
+              {usage ? "Redis에 연결할 수 없어 기록을 읽지 못했습니다." : "불러오는 중..."}
+            </p>
+          ) : models.length === 0 ? (
+            <p className="mt-4 text-sm text-slate-500">아직 기록이 없습니다.</p>
+          ) : (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[640px] text-right text-sm tabular-nums">
+                <thead className="text-xs text-slate-500">
+                  <tr className="border-b border-slate-200">
+                    <th className="py-2 text-left font-medium">모델</th>
+                    <th className="py-2 font-medium">질문</th>
+                    <th className="py-2 font-medium">입력 토큰</th>
+                    <th className="py-2 font-medium">캐시 입력</th>
+                    <th className="py-2 font-medium">출력 토큰</th>
+                    <th className="py-2 font-medium">추정 비용</th>
+                    <th className="py-2 font-medium">질문당</th>
+                  </tr>
+                </thead>
+                <tbody className="text-slate-900">
+                  {models.map((item) => (
+                    <tr key={item.model} className="border-b border-slate-100 last:border-0">
+                      <td className="py-2.5 text-left font-semibold">{MODEL_NAMES[item.model] ?? item.model}</td>
+                      <td className="py-2.5">{item.question_count.toLocaleString()}회</td>
+                      <td className="py-2.5">{item.input_tokens.toLocaleString()}</td>
+                      <td className="py-2.5">{item.cached_input_tokens.toLocaleString()}</td>
+                      <td className="py-2.5">{item.output_tokens.toLocaleString()}</td>
+                      <td className="py-2.5 font-semibold">{formatCost(item.estimated_cost_krw)}</td>
+                      <td className="py-2.5">
+                        {item.question_count > 0
+                          ? `${(item.estimated_cost_krw / item.question_count).toFixed(2)}원`
+                          : "-"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {handling && handledTotal > 0 ? (
+            <>
+              <h3 className="mt-5 text-sm font-semibold text-slate-900">
+                Decision 2가 읽은 질문 {handledTotal.toLocaleString()}건의 처리 방식
+              </h3>
+              <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                {HANDLINGS.map((item) => (
+                  <div key={item.key} className="rounded-xl bg-slate-50 p-3">
+                    <p className="text-xs text-slate-500">{item.label}</p>
+                    <p className="mt-1 text-sm font-semibold text-slate-900">
+                      {handling[item.key].toLocaleString()}건 (
+                      {Math.round((handling[item.key] / handledTotal) * 100)}%)
+                    </p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-slate-500">{item.desc}</p>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : null}
+        </section>
+
+        {/* 4. 예산·보안 한도 설정 */}
         <form
           onSubmit={(e) => void saveGuardSettings(e)}
           className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"

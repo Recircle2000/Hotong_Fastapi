@@ -110,6 +110,22 @@ export interface AdminAiSettingsUpdatePayload {
   ai_app_check_mode?: AdminAiAppCheckMode;
 }
 
+export interface AdminAiModelUsage {
+  model: string;
+  question_count: number;
+  input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+  estimated_cost_krw: number;
+}
+
+export interface AdminAiHandlingCounts {
+  sentence: number;
+  light: number;
+  app: number;
+  passed: number;
+}
+
 export interface AdminAiUsage {
   year_month: string;
   request_count: number;
@@ -123,6 +139,9 @@ export interface AdminAiUsage {
   ai_enabled: boolean;
   ai_app_check_mode: AdminAiAppCheckMode;
   updated_at: string | null;
+  /** 이 서버의 Redis 기록. 읽을 수 없으면 null. */
+  models: AdminAiModelUsage[] | null;
+  handling: AdminAiHandlingCounts | null;
 }
 
 export type TaxiLocationCategory = "campus" | "station" | "terminal" | "other";
