@@ -99,6 +99,9 @@ class ToolExecutionResult:
     guides: list[Guide] = field(default_factory=list)
     # 그중 질문과 가장 잘 맞는 안내. 모델 답변을 쓸 수 없을 때 본문을 그대로 보여 준다.
     best_guides: list[Guide] = field(default_factory=list)
+    # 카드에 없는 내용까지 담은 사실 요약과, 모델 답변을 쓸 수 없을 때 대신 보여 줄 문장.
+    facts: str = ""
+    fallback_text: str = ""
 
 
 def _is_campus_word(norm: str) -> bool:

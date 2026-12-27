@@ -472,9 +472,9 @@ class TestAiServer(unittest.TestCase):
 
         # 고정 도구 스키마 주입 확인: 프리픽스 캐싱 및 누락 방지를 위해 항상 5개 도구를 주입한다.
         single_tools = select_tool_declarations("천안아산역 가는 다음 셔틀 알려줘", has_history=False)
-        self.assertEqual(len(single_tools), 7)
+        self.assertEqual(len(single_tools), 8)
         multi_tools = select_tool_declarations("천안아산역 가는 제일 빠른 방법 알려줘", has_history=False)
-        self.assertEqual(len(multi_tools), 7)
+        self.assertEqual(len(multi_tools), 8)
 
         fake_client = FakeGeminiClient(
             [
@@ -1173,7 +1173,7 @@ class TestAiServer(unittest.TestCase):
         self.assertIn(("delta", {"text": answer}), events)
         for recorded in (calls, stream_calls):
             self.assertEqual(len(recorded), 2)
-            self.assertEqual(len(recorded[0]["tools"]), 7)
+            self.assertEqual(len(recorded[0]["tools"]), 8)
             light = recorded[1]
             self.assertEqual(light["tools"], [])
             self.assertEqual(light["system_instruction"], LIGHT_SYSTEM_INSTRUCTION)
@@ -1237,15 +1237,43 @@ class TestAiServer(unittest.TestCase):
         self.assertTrue(verify_answer_against_cards(both, [shuttle])[1])
         self.assertEqual(verify_answer_against_cards(both, [shuttle], [guide]), (both, False, None))
 
+    def test_train_question_shows_card_and_checks_times(self) -> None:
+        from datetime import timedelta
+
+        from services import train_timetable
+        from services.train_timetable import Train
+
+        leaves = kst("2026-12-21T14:08:00")
+        trains = [Train(34, "KTX", "천안아산", "서울", leaves, leaves + timedelta(minutes=43))]
+        args = {"origin": "none", "destination": "서울역", "trainType": "KTX", "pick": "next", "date": "none"}
+        good = "다음 KTX는 14:08에 출발해서 14:51에 서울에 도착해요."
+        with (
+            patch.object(train_timetable, "load_stations", AsyncMock(return_value={"천안아산": "A", "서울": "B"})),
+            patch.object(train_timetable, "load_trains", AsyncMock(return_value=trains)),
+        ):
+            for answer, expected in ((good, good), ("다음 KTX는 15:30이에요.", "14:08 출발(14:51 서울 도착, KTX)")):
+                turns = [self._tool_turn("get_train", args), self._text_turn(answer)]
+                res, calls = self._run_turn("서울역 가는 KTX", turns)
+                self.assertIn(expected, res.text)
+                self.assertNotIn("15:30", res.text)
+                self.assertEqual([card["type"] for card in res.cards], ["train"])
+                self.assertEqual(calls[1]["tools"], [])
+                self.assertIn("14:08→14:51 서울", calls[1]["contents"][0]["parts"][0]["text"])
+            for more in (False, True):
+                asked = self._tool_turn("get_train", {"trainType": "KTX"}, more)
+                res, calls = self._run_turn("KTX 시간표 알려줘", [asked])
+                self.assertEqual(res.clarification.question, "어디로 가는 열차를 볼까요?")
+                self.assertEqual(len(calls), 1)
+
     def test_model_decides_whether_to_look_up_more(self) -> None:
         args = {"origin": "아캠", "destination": "KTX역"}
         # 문장의 단어가 아니라 모델의 표시로만 정하고, 표시가 없으면 더 찾을 수 있게 둔다.
         unmarked = self._tool_turn("get_shuttle", args)
         del unmarked.function_calls[0].args["needsMore"]
         for first, tools in (
-            (self._tool_turn("get_shuttle", args, more=True), 7),
+            (self._tool_turn("get_shuttle", args, more=True), 8),
             (self._tool_turn("get_shuttle", args), 0),
-            (unmarked, 7),
+            (unmarked, 8),
         ):
             _, calls = self._run_turn("KTX역 셔틀 말고 다른 거 있어?", [first, self._text_turn("14:20 셔틀이 있어요.")])
             self.assertEqual(len(calls[1]["tools"]), tools)
@@ -1286,7 +1314,7 @@ class TestAiServer(unittest.TestCase):
             self.assertIn("호통: " + "가" * 100 + "…", prompt)
 
         with self.subTest("모델이 더 찾아야 한다고 표시하면 전체 호출"):
-            self.assertEqual(len(follow_up("KTX역은 뭐가 더 빨라?", more=True)["tools"]), 7)
+            self.assertEqual(len(follow_up("KTX역은 뭐가 더 빨라?", more=True)["tools"]), 8)
 
         from schemas.ai import AiHistoryMessage
 
@@ -1322,7 +1350,7 @@ class TestAiServer(unittest.TestCase):
         late = {**args, "afterTime": "23:00"}
         with self.subTest("이어지는 질문의 0건"):
             self.assertEqual(follow_up("밤 11시 이후는?", tool_args=late)["tools"], [])
-            self.assertEqual(len(follow_up("밤 11시 이후는?", tool_args=late, more=True)["tools"]), 7)
+            self.assertEqual(len(follow_up("밤 11시 이후는?", tool_args=late, more=True)["tools"]), 8)
 
         with self.subTest("수단을 직접 말했으면 0건도 가벼운 호출"):
             _, calls = self._run_turn(
@@ -1539,7 +1567,7 @@ class TestAiServer(unittest.TestCase):
         turn = self._tool_turn("get_shuttle", {"origin": "아캠", "destination": "서울역"}, more=True)
         _, open_calls = self._run_turn("서울역 어떻게 가?", [turn, self._text_turn("직통은 없어요.")])
         self.assertEqual(len(open_calls), 2)
-        self.assertEqual(len(open_calls[1]["tools"]), 7)
+        self.assertEqual(len(open_calls[1]["tools"]), 8)
 
     def test_empty_result_uses_light_call_unless_model_needs_more(self) -> None:
         now = kst("2026-12-24T21:00:00")

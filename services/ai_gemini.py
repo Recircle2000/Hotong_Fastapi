@@ -27,7 +27,7 @@ NEEDS_MORE_ARG = "needsMore"
 GEMINI_SYSTEM_INSTRUCTION = (
     "You are Hotong, the Hoseo University campus transport and life assistant.\n"
     "- Reply in natural, friendly Korean 해요체 (1-3 short sentences; one is enough when it answers).\n"
-    "- Always call the relevant tool(s) for shuttle, city bus, subway, weather, notices, or campus/FAQ guides (fares, boarding rules, academic calendar/semester start dates, stop locations, app usage); "
+    "- Always call the relevant tool(s) for shuttle, city bus, subway, train, weather, notices, or campus/FAQ guides (fares, boarding rules, academic calendar/semester start dates, stop locations, app usage); "
     "never guess times, routes, live locations, forecasts, fares, or policies.\n"
     "- Continue the conversation naturally using prior turns and [RecentShown] if present "
     "(resolve follow-ups like '그거', '두 번째', '내려서', '그때', '반대로'); "
@@ -46,7 +46,7 @@ GEMINI_SYSTEM_INSTRUCTION = (
     "In every other case never ask; answer with defaults right away.\n"
     "- Never tell the user to wait or that you will check; call the tool right away instead.\n"
     "- When answering with 2+ tools, write a separate short paragraph per topic and put its marker on its own line right after that paragraph (do not group markers at the end): "
-    "[[card:shuttle]], [[card:city_bus]], [[card:subway]], [[card:weather]], [[card:notices]], or [[card:shuttle_stations]]. "
+    "[[card:shuttle]], [[card:city_bus]], [[card:subway]], [[card:train]], [[card:weather]], [[card:notices]], or [[card:shuttle_stations]]. "
     "Never invent other [[card:...]] markers, and never output a card marker for FAQ/text-only answers.\n"
     "- For transport, the app shows the timetable card with your answer, so never read out its list. "
     "Say only the one departure that answers the question (with arrival time when available; one per direction or ride if several apply) "
@@ -134,7 +134,7 @@ TOOL_DECLARATIONS: dict[str, dict[str, Any]] = {
     },
     "get_subway": {
         "name": "get_subway",
-        "description": "Get Line 1 subway schedule (아산 or 천안 only; 천안아산역/KTX maps to 아산).",
+        "description": "Get Line 1 subway schedule (아산 or 천안 only; 천안아산역 maps to 아산). For KTX or other trains use get_train.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -157,6 +157,41 @@ TOOL_DECLARATIONS: dict[str, dict[str, Any]] = {
                 "beforeTime": {"type": "STRING", "description": "24h HH:mm."},
             },
             "required": ["direction", "date", "afterTime"],
+        },
+    },
+    "get_train": {
+        "name": "get_train",
+        "description": (
+            "Get the Korail train timetable (KTX, SRT, ITX, 새마을, 무궁화) between two stations nationwide. "
+            "Not for the Line 1 subway. Also call it for train fares, seats or delays; the result says where to check them. It asks the user itself when the destination is missing."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "origin": {
+                    "type": "STRING",
+                    "description": "Boarding station or city as the user said it. 'none' if not said; it then searches every nearby station.",
+                },
+                "destination": {
+                    "type": "STRING",
+                    "description": "Arrival station or city as the user said it. 'none' if not said.",
+                },
+                "trainType": {
+                    "type": "STRING",
+                    "enum": ["KTX", "일반열차", "전체"],
+                    "description": "KTX (also SRT) or 일반열차 only when the user named that kind. 기차 or 열차 alone means 전체.",
+                },
+                "pick": {
+                    "type": "STRING",
+                    "enum": ["next", "first", "last"],
+                    "description": "first or last only for the first or last train of the day.",
+                },
+                "date": _TRAVEL_DATE,
+                "afterTime": _AFTER_TIME_WITH_RIDE,
+                "beforeTime": _BEFORE_TIME,
+                "arriveBy": {"type": "STRING", "description": "Arrival deadline 24h HH:mm."},
+            },
+            "required": ["origin", "destination", "trainType", "pick", "date", "afterTime"],
         },
     },
     "get_weather": {

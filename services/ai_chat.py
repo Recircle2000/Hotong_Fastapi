@@ -5,7 +5,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -61,6 +61,7 @@ from services.ai_tools import (
     verify_answer_against_guides,
     off_day_notes,
 )
+from services.ai_train import TRAIN_TOOL, run_get_train, verify_train_answer
 from services.app_settings import is_taxi_enabled
 from services.weather_kma import KST
 
@@ -73,6 +74,7 @@ _TOOL_LABELS: dict[str, str] = {
     "get_shuttle": "셔틀 시간표 확인",
     "get_city_bus": "시내버스 정보 확인",
     "get_subway": "1호선 지하철 시간표 확인",
+    TRAIN_TOOL: "열차 시간표 확인",
     "get_weather": "캠퍼스 날씨 확인",
     "get_notices": "공지사항 확인",
     "get_campus_guide": "호통 안내 정보 확인",
@@ -84,6 +86,7 @@ _TOOL_RUNNING_LABELS: dict[str, str] = {
     "get_shuttle": "셔틀 시간표 확인 중",
     "get_city_bus": "시내버스 정보 확인 중",
     "get_subway": "1호선 지하철 시간표 확인 중",
+    TRAIN_TOOL: "열차 시간표 확인 중",
     "get_weather": "캠퍼스 날씨 확인 중",
     "get_notices": "공지사항 확인 중",
     "get_campus_guide": "호통 안내 정보 확인 중",
@@ -128,6 +131,9 @@ def _card_identity_key(card: dict[str, Any]) -> str:
         )
     if ctype == "subway":
         return f"{ctype}:{card.get('stationName')}:{card.get('dayType')}"
+    if ctype == "train":
+        stations = ",".join(group["station"] for group in card["stations"])
+        return f"{ctype}:{stations}:{','.join(card['destinations'])}:{card['dateLabel']}"
     if ctype == "weather":
         return f"{ctype}:{card.get('campus')}:{card.get('targetLabel') or ''}"
     if ctype == "notices":
@@ -226,6 +232,10 @@ def _finalize_answer(
         name == "get_campus_guide" and result.payload.get("mode") == "faq"
         for name, result in tool_runs
     )
+    train_results = [result for name, result in tool_runs if name == TRAIN_TOOL and result.facts]
+    if train_results:
+        others = [result for name, result in tool_runs if name != TRAIN_TOOL]
+        return verify_train_answer(_strip_invalid_card_markers(raw_text, cards), train_results, others)
     if not faq_only:
         fallback = (
             "정보를 확인했어요. 아래 카드를 참고해 주세요."
@@ -292,6 +302,8 @@ async def _execute_tool(
     user_message: str,
     now: datetime,
     allow_ask: bool = False,
+    history: str = "",
+    earlier: Sequence[ToolExecutionResult] = (),
 ) -> ToolExecutionResult:
     if tool_name == "ask_user":
         return run_ask_user(
@@ -323,6 +335,10 @@ async def _execute_tool(
             default_campus=default_campus,
             user_message=user_message,
             now=now,
+        )
+    if tool_name == TRAIN_TOOL:
+        return await run_get_train(
+            args=args, user_message=user_message, now=now, history=history, earlier=earlier
         )
     if tool_name == "get_weather":
         return run_get_weather(
@@ -492,6 +508,8 @@ async def run_ai_chat_turn(
                         user_message=req.message,
                         now=current_now,
                         allow_ask=ask_allowed and round_idx == 0 and len(res.function_calls) == 1,
+                        history=" ".join(h.text for h in req.history if h.role == "user"),
+                        earlier=[result for _, result in tool_runs],
                     )
                     status_val = "failed" if exec_res.payload.get("error") else "done"
                 except Exception:
@@ -893,6 +911,8 @@ async def stream_ai_chat_turn(
                         user_message=req.message,
                         now=current_now,
                         allow_ask=ask_allowed and round_idx == 0 and len(res.function_calls) == 1,
+                        history=" ".join(h.text for h in req.history if h.role == "user"),
+                        earlier=[result for _, result in tool_runs],
                     )
                     status_val = "failed" if exec_res.payload.get("error") else "done"
                 except Exception:
