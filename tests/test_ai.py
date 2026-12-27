@@ -18,6 +18,8 @@ from sqlalchemy.pool import StaticPool
 os.environ["SUPABASE_URL"] = "sqlite:///:memory:"
 os.environ.pop("SUPABASE_PASSWORD", None)
 os.environ["REDIS_ENABLED"] = "false"
+# .env에 진짜 키가 있어도 테스트가 유료 API를 부르지 않게 한다.
+os.environ["AI_DECISION_CREDENTIALS_FILE"] = os.environ["AI_DECISION_CREDENTIALS_B64"] = ""
 
 from database import get_db  # noqa: E402
 from models import (  # noqa: E402

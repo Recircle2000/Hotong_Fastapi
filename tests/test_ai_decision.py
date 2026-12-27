@@ -1,6 +1,8 @@
 import asyncio
+import base64
 import json
 import os
+import tempfile
 import unittest
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -12,6 +14,8 @@ import httpx
 os.environ["SUPABASE_URL"] = "sqlite:///:memory:"
 os.environ.pop("SUPABASE_PASSWORD", None)
 os.environ["REDIS_ENABLED"] = "false"
+# .env에 진짜 키가 있어도 테스트가 유료 API를 부르지 않게 한다.
+os.environ["AI_DECISION_CREDENTIALS_FILE"] = os.environ["AI_DECISION_CREDENTIALS_B64"] = ""
 
 from schemas.ai import AiChatRequest, AiHistoryMessage  # noqa: E402
 from services import ai_chat, ai_decision, ai_guard, ai_question_stats  # noqa: E402
@@ -296,10 +300,31 @@ class TestUnderstandQuestion(unittest.TestCase):
         return asyncio.run(understand_question(message="셔틀 언제야", campus="아산", now=NOW))
 
     def test_off_without_credentials(self) -> None:
-        with patch.dict(os.environ), patch.object(ai_decision, "_ask", new=AsyncMock()) as api:
-            os.environ.pop("AI_DECISION_CREDENTIALS_FILE", None)
+        with patch.object(ai_decision, "_ask", new=AsyncMock()) as api:
             self.assertEqual(self.ask(), DecisionResult())
         api.assert_not_awaited()
+
+    def test_key_is_read_from_env_or_file(self) -> None:
+        def encoded(name: str) -> str:
+            return base64.b64encode(json.dumps({"project_id": name}).encode()).decode()
+
+        with patch.dict(os.environ, {"AI_DECISION_CREDENTIALS_B64": encoded("env")}):
+            self.assertTrue(ai_decision.is_decision_enabled())
+            self.assertEqual(ai_decision._read_key(), {"project_id": "env"})
+            with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
+                file.write('{"project_id": "file"}')
+                file.flush()
+                with patch.dict(os.environ, {"AI_DECISION_CREDENTIALS_FILE": file.name}):
+                    self.assertEqual(ai_decision._read_key(), {"project_id": "file"})
+
+    def test_broken_key_falls_back_without_exposing_it(self) -> None:
+        with (
+            patch.dict(os.environ, {"AI_DECISION_CREDENTIALS_B64": "secret-but-broken"}),
+            patch.object(ai_decision, "_session", ai_decision._Session()),
+            self.assertLogs(ai_decision.logger, "WARNING") as logs,
+        ):
+            self.assertEqual(self.ask(), DecisionResult())
+        self.assertNotIn("secret", "".join(logs.output))
 
     def test_request_and_failure_pause(self) -> None:
         sent = []
