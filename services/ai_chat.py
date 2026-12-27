@@ -62,6 +62,7 @@ from services.ai_question_stats import (
     PASSED,
     SENTENCE,
     question_kind,
+    record_model_usage,
     record_question_kind,
     record_reader,
 )
@@ -484,6 +485,32 @@ async def _read_easy_question(
     return easy, decision.input_tokens, step
 
 
+def _settle_usage(
+    db: Session, *, total_in: int, total_cached_in: int, total_out: int, decision_tokens: int, now: datetime
+) -> float:
+    """월별 총계는 DB에, 모델별 사용량은 Redis에 남긴다. total_in에는 환산한 Decision 2 토큰이 들어 있다."""
+    cost = record_ai_usage(
+        db,
+        input_tokens=total_in,
+        cached_input_tokens=total_cached_in,
+        output_tokens=total_out,
+        cache_hit=False,
+        now=now,
+    )
+    if decision_tokens:
+        record_model_usage(DECISION_MODEL, input_tokens=decision_tokens, now=now)
+    gemini_in = total_in - decision_tokens_as_input(decision_tokens)
+    if gemini_in > 0 or total_out > 0:
+        record_model_usage(
+            get_gemini_model(),
+            input_tokens=gemini_in,
+            cached_input_tokens=total_cached_in,
+            output_tokens=total_out,
+            now=now,
+        )
+    return cost
+
+
 def _compose_label(easy: _EasyQuestion | None) -> str:
     return "시간표로 답변 작성 완료" if easy is not None and easy.answer is not None else "답변 정리 완료"
 
@@ -819,12 +846,12 @@ async def run_ai_chat_turn(
             )
 
         # 5) 월간 사용량 DB 정산
-        turn_cost_krw = record_ai_usage(
+        turn_cost_krw = _settle_usage(
             db,
-            input_tokens=total_in,
-            cached_input_tokens=total_cached_in,
-            output_tokens=total_out,
-            cache_hit=False,
+            total_in=total_in,
+            total_cached_in=total_cached_in,
+            total_out=total_out,
+            decision_tokens=decision_tokens,
             now=current_now,
         )
         usage_recorded = True
@@ -836,12 +863,12 @@ async def run_ai_chat_turn(
     finally:
         if not usage_recorded and (total_in > 0 or total_cached_in > 0 or total_out > 0):
             try:
-                record_ai_usage(
+                _settle_usage(
                     db,
-                    input_tokens=total_in,
-                    cached_input_tokens=total_cached_in,
-                    output_tokens=total_out,
-                    cache_hit=False,
+                    total_in=total_in,
+                    total_cached_in=total_cached_in,
+                    total_out=total_out,
+                    decision_tokens=decision_tokens,
                     now=current_now,
                 )
             except Exception:
@@ -1256,12 +1283,12 @@ async def stream_ai_chat_turn(
             )
 
         # 4) 월간 사용량 DB 정산
-        turn_cost_krw = record_ai_usage(
+        turn_cost_krw = _settle_usage(
             db,
-            input_tokens=total_in,
-            cached_input_tokens=total_cached_in,
-            output_tokens=total_out,
-            cache_hit=False,
+            total_in=total_in,
+            total_cached_in=total_cached_in,
+            total_out=total_out,
+            decision_tokens=decision_tokens,
             now=current_now,
         )
         usage_recorded = True
@@ -1278,12 +1305,12 @@ async def stream_ai_chat_turn(
                 total_out += pending_out if pending_out > 0 else (pending_delta_chars // 2)
             if total_in > 0 or total_cached_in > 0 or total_out > 0:
                 try:
-                    record_ai_usage(
+                    _settle_usage(
                         db,
-                        input_tokens=total_in,
-                        cached_input_tokens=total_cached_in,
-                        output_tokens=total_out,
-                        cache_hit=False,
+                        total_in=total_in,
+                        total_cached_in=total_cached_in,
+                        total_out=total_out,
+                        decision_tokens=decision_tokens,
                         now=current_now,
                     )
                 except Exception:

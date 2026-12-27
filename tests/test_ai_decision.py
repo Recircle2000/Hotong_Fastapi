@@ -14,7 +14,7 @@ os.environ.pop("SUPABASE_PASSWORD", None)
 os.environ["REDIS_ENABLED"] = "false"
 
 from schemas.ai import AiChatRequest, AiHistoryMessage  # noqa: E402
-from services import ai_chat, ai_decision, ai_guard  # noqa: E402
+from services import ai_chat, ai_decision, ai_guard, ai_question_stats  # noqa: E402
 from services.ai_decision import DecisionResult, RoutedQuestion, route_question, understand_question  # noqa: E402
 from services.ai_gemini import GeminiFunctionCall, GeminiTurnResult  # noqa: E402
 from services.ai_sentences import write_ride_answer  # noqa: E402
@@ -596,6 +596,49 @@ class TestEasyQuestionFlow(unittest.TestCase):
 
         events, _ = self.run_turn(None, self.FOUND, turn("확인했어요."))  # 이용자에게는 넘긴 사실을 보이지 않는다.
         self.assertNotIn("step", [name for name, _ in events])
+
+    def test_usage_is_counted_per_model_and_handling(self) -> None:
+        cases = (
+            ("sentence", self.SHUTTLE, self.FOUND, ()),
+            ("light", RoutedQuestion("get_shuttle", self.SHUTTLE.args), self.FOUND, (turn("네"),)),
+            ("app", RoutedQuestion("find_taxi_party", {"departure": "천안아산역", "needsMore": False}), self.FOUND, ()),
+            ("passed", None, self.FOUND, (turn("네"),)),
+        )
+        for handling, routed, result, turns in cases:
+            for stream in (True, False) if handling != "app" else (True,):
+                with (
+                    self.subTest(handling=handling, stream=stream),
+                    patch.object(ai_question_stats, "add_to_counters") as tokens,
+                    patch.object(ai_question_stats, "increment_counter") as count,
+                ):
+                    self.run_turn(routed, result, *turns, stream=stream)
+                    self.assertIn(f"reader|{handling}", [c.args[1] for c in count.call_args_list])
+                    decision, *gemini = [c.args[1] for c in tokens.call_args_list]
+                    self.assertEqual(
+                        decision, {"model|gemini-decision-2|questions": 1, "model|gemini-decision-2|input": 2000}
+                    )
+                    name = ai_chat.get_gemini_model()
+                    expected = {f"model|{name}|questions": 1, f"model|{name}|input": 100, f"model|{name}|output": 10}
+                    self.assertEqual(gemini, [expected] if turns else [])
+
+    def test_dashboard_reads_usage_per_model(self) -> None:
+        from routers.admin_v2 import _serialize_ai_model_usage
+
+        counters = {
+            "first|get_shuttle": 9, "reader|sentence": 2, "reader_follow_up|sentence": 1, "reader|passed": 1,
+            "model|gemini-decision-2|questions": 4, "model|gemini-decision-2|input": 8000,
+            "model|gemini-3.1-flash-lite|questions": 1, "model|gemini-3.1-flash-lite|input": 4000,
+            "model|gemini-3.1-flash-lite|cached": 1000, "model|gemini-3.1-flash-lite|output": 100,
+        }
+        with patch.object(ai_question_stats, "read_counters", return_value=counters):
+            models, handling = ai_question_stats.read_monthly_details("2026-12")
+        self.assertEqual(handling, {"sentence": 3, "light": 0, "app": 0, "passed": 1})
+        rows = {name: _serialize_ai_model_usage(name, amounts) for name, amounts in models.items()}
+        self.assertEqual((rows["gemini-decision-2"].question_count, rows["gemini-decision-2"].estimated_cost_krw), (4, 1.16))
+        self.assertEqual(rows["gemini-3.1-flash-lite"].cached_input_tokens, 1000)
+        self.assertEqual(rows["gemini-3.1-flash-lite"].estimated_cost_krw, 1.34)
+        with patch.object(ai_question_stats, "read_counters", return_value=None):
+            self.assertIsNone(ai_question_stats.read_monthly_details("2026-12"))
 
     def test_unclear_conversations_skip_decision(self) -> None:
         just_asked = [AiHistoryMessage(role="user", text="셔틀")]

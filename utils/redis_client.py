@@ -145,11 +145,19 @@ def increment_counter(key: str, field: str, expire: int) -> None:
     """
     한 키 안에서 항목별 횟수를 1 늘립니다. Redis를 쓸 수 없으면 세지 않고 넘어갑니다.
     """
+    add_to_counters(key, {field: 1}, expire)
+
+
+def add_to_counters(key: str, amounts: dict[str, int], expire: int) -> None:
+    """
+    한 키 안에서 여러 항목을 각각의 양만큼 한 번에 늘립니다. Redis를 쓸 수 없으면 세지 않고 넘어갑니다.
+    """
     if not redis_available():
         return
     try:
         pipe = redis_client.pipeline()
-        pipe.hincrby(key, field, 1)
+        for field, amount in amounts.items():
+            pipe.hincrby(key, field, amount)
         pipe.expire(key, expire)
         pipe.execute()
     except Exception as e:

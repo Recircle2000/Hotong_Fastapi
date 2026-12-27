@@ -1,4 +1,4 @@
-"""호통 AI 질문을 종류별로 몇 번 받았는지만 센다.
+"""호통 AI 질문을 종류별로 몇 번 받았는지와 모델별 토큰 사용량만 센다.
 
 질문 원문·검색어·역 이름·기기 정보는 남기지 않는다. 아래에 정해 둔 종류 이름과 횟수만 Redis에 월별로 쌓는다.
 첫 질문과 이어진 질문을 나눠 세므로, 간단한 첫 질문을 더 싼 모델로 넘길 만한지 판단할 수 있다.
@@ -15,7 +15,7 @@ from typing import Any
 
 from services.ai_gemini import TAXI_PARTY_TOOL, TOOL_DECLARATIONS
 from services.weather_kma import KST
-from utils.redis_client import increment_counter, read_counters
+from utils.redis_client import add_to_counters, increment_counter, read_counters
 
 _KEY_PREFIX = "ai:question-kinds:"
 _KEEP_SECONDS = 400 * 24 * 60 * 60  # 지난달·작년 같은 달과 견줄 수 있게 13개월 보관
@@ -25,6 +25,7 @@ SENTENCE = "sentence"  # Decision 2가 이해하고 서버가 문장을 썼다.
 LIGHT = "light"  # Decision 2가 이해하고 GEMINI_MODEL이 문장만 썼다.
 APP = "app"  # Decision 2가 이해하고 앱이 답했다.
 PASSED = "passed"  # GEMINI_MODEL이 처음부터 맡았다.
+HANDLINGS = (SENTENCE, LIGHT, APP, PASSED)
 
 CACHED = "cached"
 NO_TOOL = "no_tool"
@@ -63,6 +64,33 @@ def record_reader(*, handling: str, is_follow_up: bool, now: datetime) -> None:
     month = now.astimezone(KST).strftime("%Y-%m")
     turn = "reader_follow_up" if is_follow_up else "reader"
     increment_counter(f"{_KEY_PREFIX}{month}", f"{turn}|{handling}", expire=_KEEP_SECONDS)
+
+
+def record_model_usage(
+    model: str, *, input_tokens: int, cached_input_tokens: int = 0, output_tokens: int = 0, now: datetime
+) -> None:
+    """질문 하나에서 그 모델이 쓴 토큰을 더한다."""
+    month = now.astimezone(KST).strftime("%Y-%m")
+    amounts = {"questions": 1, "input": input_tokens, "cached": cached_input_tokens, "output": output_tokens}
+    add_to_counters(
+        f"{_KEY_PREFIX}{month}", {f"model|{model}|{name}": n for name, n in amounts.items() if n}, expire=_KEEP_SECONDS
+    )
+
+
+def read_monthly_details(year_month: str) -> tuple[dict[str, dict[str, int]], dict[str, int]] | None:
+    """(모델별 사용량, 처리 방식별 질문 수). Redis를 쓸 수 없으면 None."""
+    counters = read_counters(f"{_KEY_PREFIX}{year_month}")
+    if counters is None:
+        return None
+    models: dict[str, dict[str, int]] = {}
+    for field, amount in counters.items():
+        if field.startswith("model|"):
+            _, model, name = field.split("|")
+            models.setdefault(model, {})[name] = amount
+    handling = {
+        name: counters.get(f"reader|{name}", 0) + counters.get(f"reader_follow_up|{name}", 0) for name in HANDLINGS
+    }
+    return models, handling
 
 
 def format_question_kinds(counts: dict[str, int]) -> str:

@@ -124,6 +124,11 @@ def decision_tokens_as_input(tokens: int) -> int:
     return math.ceil(max(0, tokens) * decision_rate / in_rate) if in_rate > 0 else 0
 
 
+def estimate_decision_cost_krw(tokens: int) -> float:
+    decision_rate = _env_float("AI_DECISION_USD_PER_1M", DEFAULT_DECISION_USD_PER_1M)
+    return max(0, tokens) * decision_rate / 1_000_000.0 * _env_float("AI_USD_TO_KRW", DEFAULT_USD_TO_KRW)
+
+
 def current_year_month(now: datetime | None = None) -> str:
     dt = now or datetime.now(KST)
     return dt.astimezone(KST).strftime("%Y-%m")
