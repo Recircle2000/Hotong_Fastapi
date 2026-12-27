@@ -1,0 +1,6 @@
+# 로컬에서 택시팟만 더미 데이터로 돌릴 때 함께 지정한다(운영에서는 쓰지 않는다).
+# docker compose -f docker-compose.yml -f docker-compose.taxi-dummy.yml up -d --build --no-deps api
+# 되돌리기: docker compose up -d --no-deps api
+services:
+  api:
+    command: uvicorn tools.taxi_dummy_server:app --host 0.0.0.0 --port 8000

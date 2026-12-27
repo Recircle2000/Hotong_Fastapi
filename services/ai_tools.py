@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -19,9 +21,11 @@ from routers import shuttle as shuttle_router
 from routers import subway as subway_router
 from schemas.weather import WeatherForecastResponse
 from services.ai_time_parser import (
+    CLOCK_PATTERN,
     KOREAN_HOUR_WORD_MAP,
     format_date_label,
     format_hm,
+    is_here_word,
     normalize_place,
     parse_korean_clock,
     parse_shuttle_constraints,
@@ -29,11 +33,11 @@ from services.ai_time_parser import (
     weekday_korean,
 )
 from services.ai_guides import (
-    MAX_GUIDE_RESULTS,
+    LOST_CONTACT_TOPIC,
+    MAX_GUIDE_CANDIDATES,
     Guide,
+    find_guides,
     load_active_guides,
-    pick_guides_by_id,
-    search_guides,
 )
 from services.app_settings import is_weather_enabled
 from services.holiday import is_holiday
@@ -93,6 +97,11 @@ class ToolExecutionResult:
     detail: str | None = None
     # 답변 검증·캐시 판정용 원본 안내. LLM payload에는 넣지 않는다.
     guides: list[Guide] = field(default_factory=list)
+    # 그중 질문과 가장 잘 맞는 안내. 모델 답변을 쓸 수 없을 때 본문을 그대로 보여 준다.
+    best_guides: list[Guide] = field(default_factory=list)
+    # 카드에 없는 내용까지 담은 사실 요약과, 모델 답변을 쓸 수 없을 때 대신 보여 줄 문장.
+    facts: str = ""
+    fallback_text: str = ""
 
 
 def _is_campus_word(norm: str) -> bool:
@@ -272,6 +281,9 @@ def run_get_shuttle(
     after_dt = _parse_hhmm_to_dt(effective_date, after_str, now.tzinfo) if after_str else None
     before_dt = _parse_hhmm_to_dt(effective_date, before_str, now.tzinfo) if before_str else None
     arrive_dt = _parse_hhmm_to_dt(effective_date, arrive_str, now.tzinfo) if arrive_str else None
+    if is_today and after_dt is not None and after_dt < now:
+        # "오늘 오후"를 오후에 물어도 이미 떠난 편은 보여 주지 않는다.
+        after_dt = after_str = None
 
     if not dest_input and origin_input:
         # 역·정류장에서 출발하는데 목적지가 없으면 그곳에서 갈 수 있는 캠퍼스(기본 캠퍼스 우선)로 본다.
@@ -313,7 +325,8 @@ def run_get_shuttle(
             (int(d["station_id"]), _logical_shuttle_name(str(d["station_name"])))
             for d in reachable
         ]
-        dest_match = _match_shuttle_station(reachable_pairs, dest_input)
+        # 갈 수 있는 곳이 하나도 없으면 노선이 없는 게 아니라 그날 운행이 없는 것이다.
+        dest_match = _match_shuttle_station(reachable_pairs or logical_stations, dest_input)
         if dest_match is None:
             dest_names = [name for _, name in reachable_pairs[:5]]
             base_question = re.sub(r"\n\([^()\n]+\)\s*$", "", user_message.strip()).strip()
@@ -382,12 +395,13 @@ def run_get_shuttle(
             ]
             filtered.sort(key=lambda item: item[1], reverse=True)
         else:
-            filtered = [
-                item
-                for item in parsed
-                if (item[1] >= after_dt if after_dt else (not is_today or item[1] > now))
-                and (before_dt is None or item[1] <= before_dt)
+            upcoming = [
+                item for item in parsed if (item[1] >= after_dt if after_dt else (not is_today or item[1] > now))
             ]
+            filtered = [item for item in upcoming if before_dt is None or item[1] <= before_dt]
+            if not filtered and after_dt and before_dt and not constraints.before_time:
+                # '2시쯤'에 모델이 붙인 상한 때문에 하나도 없으면 그다음 편을 보여 준다.
+                filtered, before_dt, before_str = upcoming, None, None
 
         last_dep_dt = parsed[-1][1] if parsed else None
 
@@ -443,7 +457,8 @@ def run_get_shuttle(
             payload["afterTime"] = after_str
         if arrive_str:
             payload["arriveBy"] = arrive_str
-        if not card_items and last_dep:
+        # 앞의 몇 편만 보내므로, 그 뒤로 운행이 없다고 잘못 답하지 않게 막차를 함께 알린다.
+        if last_dep:
             payload["lastDeparture"] = last_dep
         if not parsed and (day_kind := _off_day_kind(db, effective_date)):
             payload["dayKind"] = day_kind
@@ -608,6 +623,8 @@ async def run_get_city_bus(
 ) -> ToolExecutionResult:
     constraints = parse_shuttle_constraints(user_message, now)
     origin_filter = (args.get("origin") or "").strip() or None
+    if is_here_word(origin_filter):
+        origin_filter = None
     raw_dest = (args.get("destination") or "").strip() or None
     destination = None if _is_show_all(raw_dest) else raw_dest
 
@@ -989,9 +1006,6 @@ def _normalize_subway_station(raw: str | None, default_campus: str) -> tuple[str
     return cleaned, False
 
 
-_SUBWAY_DIRECTION_RE = re.compile(r"상행|하행|방면|방향|가는|까지|행(?:\s|$)|서울|수원|신창|온양")
-
-
 def run_get_subway(
     *,
     db: Session,
@@ -1023,7 +1037,10 @@ def run_get_subway(
 
     constraints = parse_shuttle_constraints(user_message, now)
     intent = constraints.intent if constraints.intent in ("first", "last") else "next"
-    target_date = constraints.resolved_date.target_date if constraints.resolved_date else now.date()
+    # 질문에 날짜가 있으면 그 날짜를, 없으면 모델이 앞 대화에서 이어 온 날짜를 쓴다.
+    raw_date = str(args.get("date") or "").strip()
+    resolved_date = constraints.resolved_date or (resolve_korean_date(raw_date, now) if raw_date else None)
+    target_date = resolved_date.target_date if resolved_date else now.date()
     target_is_weekend_or_holiday = target_date.weekday() >= 5 or is_holiday(db, target_date)
     raw_day = (args.get("dayType") or "").strip()
     user_mentions_weekday = "평일" in user_message
@@ -1035,23 +1052,30 @@ def run_get_subway(
     elif target_is_weekend_or_holiday:
         # 평일 공휴일에도 모델이 '평일'을 넘기지 않도록 주말 시간표를 강제한다.
         day_type = "주말"
-    else:
+    elif user_mentions_weekend or target_date == now.date():
         day_type = raw_day if raw_day in ("평일", "주말") else "평일"
+    else:
+        # 다른 날짜가 정해졌으면 모델의 요일 구분보다 날짜를 따른다.
+        day_type = "평일"
+    # 방향은 모델이 고른 대로 쓴다. "양방향"이거나 비었으면 두 방향을 모두 보여 준다.
     raw_dir = (args.get("direction") or "").strip()
-    # 방향을 말하지 않은 지하철 질문에 모델이 한쪽만 골라 넣으면 반대 방향이 빠진다.
-    # "그다음은?" 같은 후속 질문은 이전 대화의 방향일 수 있어 모델의 선택을 따른다.
-    asks_whole_station = intent != "next" or re.search(r"지하철|1호선|전철", user_message)
-    if asks_whole_station and not _SUBWAY_DIRECTION_RE.search(user_message):
-        raw_dir = ""
     want_up = any(k in raw_dir for k in ("상행", "서울", "청량리", "광운대", "수원"))
     want_down = any(k in raw_dir for k in ("하행", "신창", "온양"))
 
-    after_dt = (
+    def _in_service_day(dt: datetime | None) -> datetime | None:
+        """자정을 넘긴 시각(00:01 등)은 그날 운행의 맨 끝으로 본다. 지금이 새벽이면 곧 올 열차이므로 그대로 둔다."""
+        if dt is None or dt.hour >= 4 or (target_date == now.date() and now.hour < 4):
+            return dt
+        return dt + timedelta(days=1)
+
+    after_dt = _in_service_day(
         parse_korean_clock(now, str(args.get("afterTime")), now=now, infer_campus_am_pm=True)
         if args.get("afterTime")
         else None
     )
-    before_dt = (
+    if target_date == now.date() and after_dt is not None and after_dt < now:
+        after_dt = None
+    before_dt = _in_service_day(
         parse_korean_clock(now, str(args.get("beforeTime")), now=now, infer_campus_am_pm=True)
         if args.get("beforeTime")
         else None
@@ -1087,10 +1111,11 @@ def run_get_subway(
                 service_date + timedelta(days=1 if dt.hour < 4 else 0), dt.time(), tzinfo=now.tzinfo
             )
         else:
+            dt = _in_service_day(dt)
             if after_dt is not None:
                 if dt < after_dt:
                     continue
-            elif dt <= now:
+            elif dt <= now and target_date == now.date():
                 continue
             if before_dt is not None and dt > before_dt:
                 continue
@@ -1116,7 +1141,8 @@ def run_get_subway(
         trains_by_dir[direction] = [x[1] for x in items[:3]]
 
     # 실시간 도착 정보도 Redis에 있으면 현재 기준 조회 시 카드/참고 필드로 붙인다.
-    realtime = (subway_router.get_latest_subway_data(station) or []) if intent == "next" else []
+    shows_live = intent == "next" and target_date == now.date()
+    realtime = (subway_router.get_latest_subway_data(station) or []) if shows_live else []
     rt_summary: list[dict[str, Any]] = []
     for r in realtime:
         if not isinstance(r, dict):
@@ -1163,8 +1189,10 @@ def run_get_subway(
     if intent != "next":
         card["intent"] = intent
         payload["intent"] = intent
-        if target_date != now.date():
-            payload["date"] = f"{target_date.isoformat()}({weekday_korean(target_date.weekday())})"
+    elif any(len(items) > 3 for items in by_dir.values()):
+        payload["moreTrainsLater"] = True
+    if target_date != now.date():
+        payload["date"] = f"{target_date.isoformat()}({weekday_korean(target_date.weekday())})"
     if mapped_from_ktx:
         payload["note"] = "천안아산역(KTX)과 연결된 1호선 역은 아산역입니다."
     if rt_summary:
@@ -1609,6 +1637,8 @@ _GUIDE_STATION_INTENT_RE = re.compile(
 )
 _TRANSFER_RE = re.compile(r"환승|갈아\s*[타탈탔]")
 _TRAIN_RE = re.compile(r"지하철|전철|열차|기차|1호선|ktx|srt|역", re.IGNORECASE)
+# "버스"라고만 하면 셔틀인지 시내버스인지 알 수 없다.
+_KNOWN_BUS_RE = re.compile(r"셔틀|시내\s*버스|통학|순환|\d+\s*번")
 _ACADEMIC_DATE_RE = re.compile(
     r"(?:개강|종강|학사\s*일정).*(?:언제|며칠|몇\s*일|날짜|일정)|(?:언제|며칠).*(?:개강|종강)"
 )
@@ -1646,6 +1676,7 @@ _FAQ_TOPICS = {
     "city_bus_guide",
     "transfer_guide",
     "app_guide",
+    LOST_CONTACT_TOPIC,
 }
 
 
@@ -1744,29 +1775,9 @@ def run_get_campus_guide(
     if asks_commuter_bus and topic in {"shuttle_fare", "boarding_rules"}:
         topic = "shuttle_policy"
 
-    active_guides: list[Guide] = []
-    picked_guides: list[Guide] = []
-    if topic != "shuttle_stations":
-        active_guides = load_active_guides(db, (now or datetime.now(KST)).astimezone(KST).date())
-        if asks_commuter_bus:
-            active_guides = [
-                g for g in active_guides if g.category not in {"shuttle_fare", "boarding_rules"}
-            ]
-        picked_guides = pick_guides_by_id(active_guides, args.get("guideIds") or [])
-        # 전철을 말하지 않은 환승 질문에 전철 환승 안내만 골랐다면 시내버스끼리의 환승 안내를 앞에 더한다.
-        if picked_guides and _TRANSFER_RE.search(user_message) and not (
-            _TRAIN_RE.search(user_message) or "셔틀" in user_message
-        ):
-            bus_transfer = [
-                g for g in active_guides
-                if g.category == "city_bus_guide" and "환승" in g.title and g not in picked_guides
-            ]
-            picked_guides = (bus_transfer + picked_guides)[:MAX_GUIDE_RESULTS]
-
-    # 안내를 직접 골랐거나 topic이 FAQ 카테고리면 원문에 '정류장'이 섞인 복합 질문이어도 FAQ 분기를 유지한다.
+    # topic이 FAQ 카테고리면 원문에 '정류장'이 섞인 복합 질문이어도 FAQ 분기를 유지한다.
     wants_stations = topic == "shuttle_stations" or (
-        not picked_guides
-        and topic not in _FAQ_TOPICS
+        topic not in _FAQ_TOPICS
         and (bool(raw_station) or bool(_GUIDE_STATION_INTENT_RE.search(combined_text)))
     )
 
@@ -1860,15 +1871,17 @@ def run_get_campus_guide(
         return ToolExecutionResult(payload=payload, card=card, detail=detail)
 
     # FAQ / 학사일정 / 이용안내 분기 (카드 없음 — 텍스트 답변만 제공)
-    # 모델이 제목 목록에서 고른 안내를 우선한다. 빈 목록([])은 맞는 안내가 없다는 판단이므로 그대로 따르고,
-    # guideIds를 빠뜨렸거나 없는 id만 보냈을 때만 단어 일치로 찾는다.
-    # 단, 학사일정을 물었는데 방학 운행 같은 다른 안내를 골랐다면 날짜를 답할 수 없으므로 쓰지 않는다.
-    if topic == "academic_calendar":
-        picked_guides = [g for g in picked_guides if g.category == topic]
-    if picked_guides or args.get("guideIds") == []:
-        top_guides = picked_guides
-    else:
-        top_guides = search_guides(active_guides, text=f"{user_message} {query}", topic=topic)
+    active_guides = load_active_guides(db, (now or datetime.now(KST)).astimezone(KST).date())
+    if asks_commuter_bus:
+        active_guides = [g for g in active_guides if g.category not in {"shuttle_fare", "boarding_rules"}]
+    top_guides, best_guides = find_guides(active_guides, text=f"{user_message} {query}", topic=topic)
+    # 전철을 말하지 않은 환승 질문이면 시내버스끼리의 환승 안내를 맨 앞에 둔다.
+    if topic == "transfer_guide" and _TRANSFER_RE.search(user_message) and not (
+        _TRAIN_RE.search(user_message) or "셔틀" in user_message
+    ):
+        bus_transfer = [g for g in active_guides if g.category == "city_bus_guide" and "환승" in g.title]
+        top_guides = (bus_transfer + [g for g in top_guides if g not in bus_transfer])[:MAX_GUIDE_CANDIDATES]
+        best_guides = bus_transfer or best_guides
 
     if not top_guides:
         return ToolExecutionResult(
@@ -1889,33 +1902,25 @@ def run_get_campus_guide(
         }
         for g in top_guides
     ]
-    detail = f"{top_guides[0].title}" + (f" 외 {len(top_guides) - 1}건" if len(top_guides) > 1 else "")
+    detail = best_guides[0].title + (f" 외 {len(top_guides) - 1}건" if len(top_guides) > 1 else "")
+    faq_payload: dict[str, Any] = {"mode": "faq", "matched": True, "guides": llm_guides}
+    if topic == LOST_CONTACT_TOPIC and "버스" in user_message and not _KNOWN_BUS_RE.search(user_message):
+        faq_payload["note"] = "셔틀인지 시내버스인지 말하지 않았으므로 두 경우의 문의처를 모두 알려줄 것."
     return ToolExecutionResult(
-        payload={
-            "mode": "faq",
-            "matched": True,
-            "guides": llm_guides,
-        },
+        payload=faq_payload,
         card=None,
         detail=detail,
         guides=top_guides,
+        best_guides=best_guides,
     )
 
 
 # ---------------------------------------------------------------------------
 # 시각·정류장 교차 검증기 (환각 방어)
 # ---------------------------------------------------------------------------
-_CLOCK_PATTERN = re.compile(
-    r"(?:(오전|오후|아침|저녁|밤|새벽|낮)\s*)?"
-    r"(?:(\d{1,2})\s*:\s*(\d{2})"
-    r"|(\d{1,2})\s*시(?!간)(?:\s*(반|(\d{1,2})\s*분))?"
-    r"|(열두|열한|열|아홉|여덟|일곱|여섯|다섯|네|세|두|한)\s*시(?!간)(?:\s*(반|(\d{1,2})\s*분))?)"
-)
-
-
-def _extract_clock_candidates(text: str) -> list[tuple[str, set[str]]]:
+def extract_clock_candidates(text: str) -> list[tuple[str, set[str]]]:
     out: list[tuple[str, set[str]]] = []
-    for m in _CLOCK_PATTERN.finditer(text):
+    for m in CLOCK_PATTERN.finditer(text):
         period = m.group(1)
         hour: int | None = None
         minute = 0
@@ -1947,26 +1952,30 @@ def _extract_clock_candidates(text: str) -> list[tuple[str, set[str]]]:
 
 def _format_grounded_card_answer(card: dict[str, Any]) -> str:
     ctype = card.get("type")
+    label = str(card.get("dateLabel") or "")
+    day = "" if label.startswith("오늘") or not label else f"{label} "
+    turn = {"first": "첫", "last": "마지막"}.get(str(card.get("intent")), "다음")
     if ctype == "shuttle_journey":
         journeys = card.get("journeys") or []
         origin, dest = card.get("origin", ""), card.get("destination", "")
         if not journeys:
             last = card.get("lastDeparture")
             return (
-                f"{origin}에서 {dest} 가는 조건에 맞는 셔틀이 없어요. (막차 {last})"
+                f"{day}{origin}에서 {dest} 가는 조건에 맞는 셔틀이 없어요. (막차 {last})"
                 if last
-                else f"{origin}에서 {dest} 방면 셔틀 운행이 없어요."
+                else f"{day}{origin}에서 {dest} 방면 셔틀 운행이 없어요."
             )
         first = journeys[0]
-        return f"{origin}에서 {dest} 가는 셔틀은 {first['departureTime']} 출발({first['arrivalTime']} 도착)이에요."
+        return f"{day}{origin}에서 {dest} 가는 {turn} 셔틀은 {first['departureTime']} 출발({first['arrivalTime']} 도착)이에요."
 
     if ctype == "shuttle_departures":
         deps = card.get("departures") or []
         campus = card.get("campus", "")
         if not deps:
-            return f"{campus}캠퍼스 조건에 맞는 셔틀이 없어요."
+            last = card.get("lastDeparture")
+            return f"{day}{campus}캠퍼스 조건에 맞는 셔틀이 없어요." + (f" (막차 {last})" if last else "")
         first = deps[0]
-        return f"{campus}캠퍼스 다음 셔틀은 {first['departureTime']}({first['routeName']})이에요."
+        return f"{day}{campus}캠퍼스 {turn} 셔틀은 {first['departureTime']}({first['routeName']})이에요."
 
     if ctype == "city_bus":
         if card.get("locationMode"):
@@ -1978,56 +1987,81 @@ def _format_grounded_card_answer(card: dict[str, Any]) -> str:
             return f"지금 {ref}에 가장 가까운 버스는 {first['routeName']}번이고, 현재 {first['currentStation']}({first['statusLabel']})에 있어요."
         deps = card.get("departures") or []
         if not deps:
-            return "조건에 맞는 시내버스가 없어요."
+            last = card.get("lastDeparture")
+            return "조건에 맞는 시내버스가 없어요." + (f" (막차 {last})" if last else "")
         first = deps[0]
-        return f"다음 시내버스는 {first['routeName']}번 {first['departureTime']} 출발이에요."
+        return f"{turn} 시내버스는 {first['routeName']}번 {first['departureTime']} 출발이에요."
 
     return ""
 
 
-def verify_answer_against_cards(model_text: str, cards: list[dict[str, Any]]) -> tuple[str, bool, str | None]:
-    """단일 교통 카드(셔틀/시내버스)와 모델 답변의 시각·실시간 정류장 불일치를 검증·교정한다."""
+# 운행이 없거나 끝났다고 말하는 표현. 맞는 답을 바꾸지 않도록 부정형을 폭넓게 인정한다.
+_NO_SERVICE_PATTERN = re.compile(
+    r"없|않|못|끝|종료|마감|지났|미운행|운휴|휴무|불가|어렵|쉬어요|쉬는|운행\s*안|안\s*(?:다녀|다닙|다니|운행|와|해|보)"
+)
+_STOP_COUNT_PATTERN = re.compile(r"(\d{1,2})\s*정(?:거장|류장)")
+
+
+def clocks_in_results(results: Iterable[ToolExecutionResult]) -> set[str]:
+    """조회 결과에 나온 모든 시각."""
+    source = json.dumps([[r.payload, r.card] for r in results], ensure_ascii=False, default=str)
+    return {clock for _, clocks in extract_clock_candidates(source) for clock in clocks}
+
+
+def _live_bus_mismatch(text: str, live: list[dict[str, Any]]) -> str | None:
+    if not live:
+        return None if _NO_SERVICE_PATTERN.search(text) or "기점" in text else "실시간 버스 없음 결과를 잘못 말함"
+    first = live[0]
+    if first["routeName"] not in text or first["currentStation"] not in text:
+        return f"핵심 실시간 버스({first['routeName']} · {first['currentStation']}) 누락"
+    stops = {bus["stopsUntilTarget"] for bus in live if bus.get("stopsUntilTarget") is not None}
+    for match in _STOP_COUNT_PATTERN.finditer(text):
+        if stops and int(match.group(1)) not in stops:
+            return f"남은 정거장 수({match.group(0)}) 불일치"
+    if (first.get("stopsUntilTarget") or 0) > 1 and re.search(r"다음\s*정류장", text):
+        return "남은 정거장 수(다음 정류장) 불일치"
+    return None
+
+
+def verify_answer_against_cards(
+    model_text: str,
+    cards: list[dict[str, Any]],
+    other_results: Iterable[ToolExecutionResult] = (),
+    *,
+    needs_departure: bool = True,
+) -> tuple[str, bool, str | None]:
+    """단일 교통 카드(셔틀·시내버스)와 답변의 시각·실시간 위치를 대조해 다르면 카드 내용으로 바꾼다.
+
+    앱은 서버 답을 다시 검사하지 않으므로 여기서 모두 확인한다.
+    [other_results]는 안내처럼 카드 없이 함께 조회한 결과다. 거기 나온 시각은 지어낸 것이 아니다.
+    [needs_departure]가 False면 걸리는 시간처럼 출발 시각을 묻지 않은 질문이라 시각을 말하지 않아도 된다.
+    """
     if len(cards) != 1:
         return model_text, False, None
     card = cards[0]
     ctype = card.get("type")
-    clocks = _extract_clock_candidates(model_text)
-
-    if ctype == "shuttle_journey":
-        journeys = card.get("journeys") or []
-        allowed = {
-            t
-            for j in journeys
-            for t in (j.get("departureTime"), j.get("arrivalTime"))
-            if t
-        }
-        for key in ("afterTime", "arriveBy"):
-            if card.get(key):
-                allowed.add(card[key])
-        if not journeys and card.get("lastDeparture"):
-            allowed.add(card["lastDeparture"])
-        for raw, cands in clocks:
-            if not (cands & allowed):
-                return _format_grounded_card_answer(card), True, f"조회 결과에 없는 시각({raw})"
-        if journeys:
-            primary = journeys[0]["departureTime"]
-            if not any(primary in cands for _, cands in clocks):
-                return _format_grounded_card_answer(card), True, f"핵심 출발 시각({primary}) 누락"
+    if ctype not in ("shuttle_journey", "shuttle_departures", "city_bus"):
         return model_text, False, None
 
-    if ctype == "city_bus" and card.get("locationMode"):
-        live = card.get("livePositions") or []
-        if live:
-            first = live[0]
-            if first["routeName"] not in model_text or first["currentStation"] not in model_text:
-                return (
-                    _format_grounded_card_answer(card),
-                    True,
-                    f"핵심 실시간 버스({first['routeName']} · {first['currentStation']}) 누락",
-                )
-        return model_text, False, None
+    rides = card.get("journeys" if ctype == "shuttle_journey" else "departures") or []
+    allowed = {ride[key] for ride in rides for key in ("departureTime", "arrivalTime") if ride.get(key)}
+    allowed |= {card[key] for key in ("afterTime", "arriveBy") if card.get(key)}
+    if not rides and card.get("lastDeparture"):
+        allowed.add(card["lastDeparture"])
+    allowed |= clocks_in_results(other_results)
 
-    return model_text, False, None
+    clocks = extract_clock_candidates(model_text)
+    reason = next((f"조회 결과에 없는 시각({raw})" for raw, cands in clocks if not cands & allowed), None)
+    if reason is None:
+        if card.get("locationMode"):
+            reason = _live_bus_mismatch(model_text, card.get("livePositions") or [])
+        elif not rides:
+            reason = None if _NO_SERVICE_PATTERN.search(model_text) else "운행 없음 결과를 잘못 말함"
+        elif needs_departure and not any(rides[0]["departureTime"] in cands for _, cands in clocks):
+            reason = f"핵심 출발 시각({rides[0]['departureTime']}) 누락"
+    if reason is None:
+        return model_text, False, None
+    return _format_grounded_card_answer(card), True, reason
 
 
 # ---------------------------------------------------------------------------
@@ -2068,10 +2102,11 @@ def verify_answer_against_guides(
     model_text: str,
     guides: list[Guide],
     *,
+    best_guides: list[Guide] | None = None,
     question: str = "",
     context_text: str = "",
 ) -> tuple[str, bool, str | None]:
-    """안내 본문이나 대화([context_text])에 없는 금액·전화번호·소요 시간이 있으면 안내 본문으로 바꾼다.
+    """안내 본문이나 대화([context_text])에 없는 금액·전화번호·소요 시간이 있으면 가장 잘 맞는 안내 본문으로 바꾼다.
 
     왕복·여러 명 요금(배수)과 소요 시간 비교(합·차)는 안내에서 계산할 수 있는 값이라 허용한다.
     """
@@ -2094,5 +2129,5 @@ def verify_answer_against_guides(
         unknown = found - allowed
         if unknown:
             values = ", ".join(str(v) for v in sorted(unknown))
-            return format_guides_answer(guides), True, f"안내에 없는 {label}({values})"
+            return format_guides_answer(best_guides or guides), True, f"안내에 없는 {label}({values})"
     return model_text, False, None

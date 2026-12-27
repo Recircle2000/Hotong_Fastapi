@@ -1,8 +1,8 @@
 """단순 질문용 '가벼운 2차 호출' 판단과 프롬프트 조립.
 
 도구 1개로 답이 정해진 질문은 도구 스키마·전체 프롬프트·장황한 JSON을 다시 보내지 않고
-질문 + 짧은 사실 요약만으로 답변 문장을 만든다. 이어지는 질문이면 최근 대화 몇 줄을 덧붙인다. 조금이라도 애매하면 None을 반환해
-추가 도구를 부를 수 있는 기존 전체 호출로 넘긴다.
+질문 + 짧은 사실 요약만으로 답변 문장을 만든다. 이어지는 질문이면 최근 대화 몇 줄을 덧붙인다. 더 찾아봐야 하는지는 모델이
+도구를 부를 때 표시하고, 그러면 None을 반환해 추가 도구를 부를 수 있는 전체 호출로 넘긴다.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from schemas.ai import AiHistoryMessage
+from services.ai_gemini import NEEDS_MORE_ARG
 from services.ai_time_parser import format_hm, weekday_korean
 from services.ai_tools import ToolExecutionResult
 from services.weather_kma import KST
@@ -20,26 +21,17 @@ from services.weather_kma import KST
 
 LIGHT_SYSTEM_INSTRUCTION = (
     "You are Hotong, the Hoseo University campus transport and life assistant.\n"
-    "- Reply in natural, friendly Korean 해요체 (usually 2 short sentences, conversational rather than robotic).\n"
+    "- Reply in natural, friendly Korean 해요체 (1-2 short sentences; one is enough when it answers).\n"
     "- Use only the given facts. If they do not state what was asked (e.g. cash, outsiders, wheelchair, a phone number), "
     "say '확인된 안내가 없어요'; never infer restrictions or add contacts, places, or procedures they do not state.\n"
     "- '이전 대화' only shows what the question refers to; take every time and fact from '정보' and '날짜 정보', not from it.\n"
     "- '지금' is only for your reference; do not mention the current date or time unless asked.\n"
-    "- For transport, highlight the first/best match clearly (including arrival time when given) "
-    "and briefly mention the next option if available (or list all when told). For notices, mention every title.\n"
-    "- Stay warm and natural, skipping robotic filler closings."
+    "- For transport, the app shows the timetable card with your answer, so never read out its list. "
+    "Say only the one departure that answers the question (with arrival time when given; one per direction if both are given) "
+    "and anything the card cannot show, such as a reason or a caution. For notices, mention every title.\n"
+    "- Stay warm and natural. Stop once answered: no filler such as '참고하세요' or '시간표를 확인해 보세요'."
 )
 
-# 다른 수단·비교·환승처럼 도구를 더 불러야 답할 수 있는 표현
-_NEEDS_MORE_TOOLS_PATTERN = re.compile(
-    r"놓치|놓쳤|못\s*타|말고|대신|다른|비교|둘\s*중|나아|나을|낫|어떻게|어떡|방법|"
-    r"갈아|환승|내려서|내리면|내린|왕복|돌아오|갔다|이랑|랑\s|그리고|아니면|또는|없으면"
-)
-
-# 앞 답변과 견주거나 이어서 이동하는 질문. 이전 조회 결과나 다른 도구가 함께 필요하다.
-_FOLLOW_UP_NEEDS_MORE_PATTERN = re.compile(
-    r"빠르|빨라|빠른|뭐가|어느|중에|둘\s*다|거기서|타면|타고|도착하면|추천"
-)
 _HISTORY_MESSAGES = 4
 _HISTORY_TEXT_LIMIT = 100
 
@@ -47,6 +39,8 @@ _TOPIC_PATTERNS: dict[str, re.Pattern[str]] = {
     "get_shuttle": re.compile(r"셔틀"),
     "get_city_bus": re.compile(r"버스|\d+\s*번|순환\s*5"),
     "get_subway": re.compile(r"지하철|1호선|전철"),
+    # 'KTX역'은 장소 이름이라 열차를 물은 것으로 보지 않는다.
+    "get_train": re.compile(r"기차(?!\s*역)|열차|ktx(?!\s*역)|srt|itx|무궁화|새마을|코레일", re.IGNORECASE),
     "get_weather": re.compile(
         r"날씨|기온|온도|우산|미세먼지|더워|추워|(?:비|눈)(?:가|이|도|는)?\s*(?:와|오|올|내|예보|소식)"
     ),
@@ -57,57 +51,10 @@ _TOPIC_PATTERNS: dict[str, re.Pattern[str]] = {
     ),
 }
 
-_LIST_PATTERN = re.compile(r"시간표|전체|전부|모두|목록|다\s*알려")
 
-
-def _needs_more_tools(message: str, tool_name: str) -> bool:
-    if _NEEDS_MORE_TOOLS_PATTERN.search(message):
-        return True
-    # 안내/FAQ/정류장 위치 질문은 "셔틀버스는 얼마야?"처럼 교통수단 단어를 포함해도
-    # 시간표/실시간 의도가 없으면 다른 도구를 추가로 부를 필요가 없다.
-    if tool_name == "get_campus_guide" and not re.search(
-        r"시간표|언제|몇\s*시|첫\s*차|막\s*차|다음|실시간|날씨|비\s*(?:와|오|올)",
-        message,
-    ):
-        return False
-    # '셔틀버스'의 '버스'는 시내버스 언급으로 보지 않는다.
-    text = re.sub(r"셔틀\s*버스", "셔틀", message)
-    return any(
-        pattern.search(text)
-        for name, pattern in _TOPIC_PATTERNS.items()
-        if name != tool_name
-    )
-
-
-def _names_topic(message: str, tool_name: str) -> bool:
-    topic = _TOPIC_PATTERNS.get(tool_name)
-    return bool(topic and topic.search(re.sub(r"셔틀\s*버스", "셔틀", message)))
-
-
-def _follow_up_stays_on_topic(
-    message: str,
-    tool_name: str,
-    result: ToolExecutionResult,
-    history: Sequence[AiHistoryMessage],
-    recent_context: str | None,
-) -> bool:
-    """이어지는 질문이 이미 나온 주제 하나로 답할 수 있는지 본다."""
-    if _FOLLOW_UP_NEEDS_MORE_PATTERN.search(message):
-        return False
-    # "왜 없어?"에 운행 안내를 찾은 경우처럼, 맞는 안내가 나왔으면 그 본문이 곧 답이다.
-    if tool_name == "get_campus_guide" and result.payload.get("matched"):
-        return True
-    asked = "\n".join([message, recent_context or "", *(h.text for h in history if h.role == "user")])
-    return _names_topic(asked, tool_name)
-
-
-def _empty_is_final(message: str, tool_name: str, history: Sequence[AiHistoryMessage]) -> bool:
-    """수단이 정해진 질문이면 0건도 확정된 답이라 다른 도구를 찾아볼 필요가 없다."""
-    if _names_topic(message, tool_name):
-        return True
-    # "내일은?"처럼 수단을 생략했으면 바로 앞 질문이 수단을 열어 둔 질문이었는지 본다.
-    previous = next((h.text for h in reversed(history) if h.role == "user"), None)
-    return previous is not None and not _NEEDS_MORE_TOOLS_PATTERN.search(previous)
+def needs_more_tools(args: dict[str, Any]) -> bool:
+    """이 조회 하나로 답이 끝나는지는 모델이 도구를 부르며 직접 표시한다. 표시가 없으면 더 찾을 수 있게 둔다."""
+    return args.get(NEEDS_MORE_ARG) is not False
 
 
 def _history_lines(history: Sequence[AiHistoryMessage]) -> str:
@@ -127,13 +74,14 @@ def can_answer_with_defaults(message: str) -> bool:
     named = any(
         pattern.search(text) for name, pattern in _TOPIC_PATTERNS.items() if name != "get_campus_guide"
     )
-    return named and not _NEEDS_MORE_TOOLS_PATTERN.search(message)
+    return named
 
 
 def should_stop_for_clarification(
     *,
     message: str,
     tool_name: str,
+    args: dict[str, Any],
     result: ToolExecutionResult,
 ) -> bool:
     """카드 없이 역질문만 나왔고 사용자가 수단을 직접 정했다면 모델을 다시 부르지 않는다.
@@ -148,7 +96,8 @@ def should_stop_for_clarification(
         and result.card is None
         and topic is not None
         and topic.search(message)
-        and not _needs_more_tools(message, tool_name)
+        # 목적지를 되물었으면 답을 들어야 다음 조회도 할 수 있다.
+        and (result.payload.get("asked") or not needs_more_tools(args))
     )
 
 
@@ -156,44 +105,41 @@ def build_light_prompt(
     *,
     message: str,
     tool_name: str,
+    args: dict[str, Any],
     result: ToolExecutionResult,
     now: datetime,
     history: Sequence[AiHistoryMessage] = (),
-    recent_context: str | None = None,
     day_notes: str = "",
 ) -> str | None:
     """가벼운 호출로 답할 수 있으면 사용자 프롬프트를, 아니면 None을 반환한다."""
     if result.clarification is not None or result.payload.get("error"):
         return None
-    if tool_name != "get_campus_guide" and result.card is None:
+    if tool_name != "get_campus_guide" and result.card is None and not result.facts:
         return None
-    if _needs_more_tools(message, tool_name):
+    if needs_more_tools(args):
         return None
-    if history and not _follow_up_stays_on_topic(
-        message, tool_name, result, history, recent_context
-    ):
+    # 이어지는 질문에 맞는 안내가 없으면 앞 대화까지 보고 다시 판단하게 한다.
+    if history and tool_name == "get_campus_guide" and not result.payload.get("matched"):
         return None
 
-    facts = (
+    facts = result.facts or (
         _guide_facts(result.card, result.payload)
         if tool_name == "get_campus_guide"
         else _summarize(result.card, result.payload)
         if result.card is not None
         else ""
     )
-    if not facts and result.card is not None and _empty_is_final(message, tool_name, history):
+    if not facts and result.card is not None:
         facts = _empty_facts(result.card, result.payload)
     if not facts:
         return None
     dt = now.astimezone(KST)
-    wants_all_times = tool_name != "get_campus_guide" and _LIST_PATTERN.search(message)
-    list_all = "\n요청: 정보에 있는 시각을 모두 나열" if wants_all_times else ""
     day_line = f"\n날짜 정보: {day_notes}" if day_notes else ""
     return (
         f"{_history_lines(history)}"
         f"질문: {message}\n"
         f"지금: {dt.strftime('%Y-%m-%d')}({weekday_korean(dt.weekday())}) {format_hm(dt)}\n"
-        f"정보: {facts}{list_all}{day_line}"
+        f"정보: {facts}{day_line}"
     )
 
 
@@ -409,7 +355,14 @@ def _guide_facts(card: dict[str, Any] | None, payload: dict[str, Any]) -> str:
         if not payload.get("matched"):
             return "등록된 안내 없음. 추측하지 말고 확인된 안내가 없다고만 답할 것."
         guides = payload.get("guides") or []
-        return "\n".join(
+        note = (
+            "아래 안내 중 질문에 맞는 것만 쓰고 나머지는 언급하지 말 것. 맞는 것이 없으면 확인된 안내가 없다고만 답할 것.\n"
+            if len(guides) > 1
+            else ""
+        )
+        if payload.get("note"):
+            note += f"{payload['note']}\n"
+        return note + "\n".join(
             f"[{g.get('category')}] {g.get('title')}: {g.get('content')}"
             for g in guides
         )

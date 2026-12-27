@@ -66,6 +66,14 @@ def normalize_place(raw: str) -> str:
     return re.sub(r"[\s\(\)\[\]\-·]", "", raw).lower()
 
 
+# 모델이 장소 대신 적을 수 있는 "지금 있는 곳" 표현
+_HERE_PATTERN = re.compile(r"^(?:여기|이곳|현위치|(?:현재|지금|내)위치|근처|주변|currentlocation)")
+
+
+def is_here_word(raw: str | None) -> bool:
+    return bool(_HERE_PATTERN.match(normalize_place(raw or "")))
+
+
 def format_hm(dt: datetime) -> str:
     return f"{dt.hour:02d}:{dt.minute:02d}"
 
@@ -106,6 +114,15 @@ def _infer_hour(
         if now.hour >= 13 and (raw_hour + 12) <= 23:
             return raw_hour + 12
     return raw_hour
+
+
+# 글에 적힌 시각("14:05", "오후 2시 반", "두 시"). "2시간"은 제외한다.
+CLOCK_PATTERN = re.compile(
+    r"(?:(오전|오후|아침|저녁|밤|새벽|낮)\s*)?"
+    r"(?:(\d{1,2})\s*:\s*(\d{2})"
+    r"|(\d{1,2})\s*시(?!간)(?:\s*(반|(\d{1,2})\s*분))?"
+    r"|(열두|열한|열|아홉|여덟|일곱|여섯|다섯|네|세|두|한)\s*시(?!간)(?:\s*(반|(\d{1,2})\s*분))?)"
+)
 
 
 def parse_korean_clock(
@@ -211,6 +228,9 @@ def resolve_korean_date(text: str, now: datetime) -> ResolvedKoreanDate | None:
     if m_iso:
         try:
             d = date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+            # 연말에 모델이 "1월 1일"을 올해로 적는 일이 있어 "M월 D일"과 같은 기준으로 내년으로 본다.
+            if d.year == today.year and (d - today).days < -30:
+                d = d.replace(year=d.year + 1)
             return ResolvedKoreanDate(target_date=d)
         except ValueError:
             pass

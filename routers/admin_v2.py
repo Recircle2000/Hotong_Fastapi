@@ -20,6 +20,8 @@ from schemas.admin_v2 import (
     AdminAiGuideMissResponse,
     AdminAiGuidePayload,
     AdminAiGuideResponse,
+    AdminAiHandlingCounts,
+    AdminAiModelUsage,
     AdminAiUsageResponse,
     AdminAppSettingsResponse,
     AdminAppSettingsUpdateRequest,
@@ -62,6 +64,9 @@ from services.admin_taxi_report import (
     update_admin_taxi_report,
 )
 from services.taxi_sanction import issue_sanction, revoke_sanction
+from services.ai_decision import DECISION_MODEL
+from services.ai_guard import estimate_cost_krw, estimate_decision_cost_krw
+from services.ai_question_stats import read_monthly_details
 from services.admin_auth import (
     AUTH_REQUIRED_MESSAGE,
     AdminAuthError,
@@ -526,6 +531,7 @@ def get_admin_ai_usage(
     budget = get_ai_monthly_budget_krw(db)
     row = db.get(AiMonthlyUsage, target_month)
     cost = 0 if row is None else int(row.estimated_cost_krw or 0)
+    details = read_monthly_details(target_month)
     return AdminAiUsageResponse(
         year_month=target_month,
         request_count=0 if row is None else int(row.request_count or 0),
@@ -539,6 +545,26 @@ def get_admin_ai_usage(
         ai_enabled=is_ai_enabled(db),
         ai_app_check_mode=get_ai_app_check_mode(db),
         updated_at=None if row is None else row.updated_at,
+        models=None if details is None else [_serialize_ai_model_usage(*item) for item in sorted(details[0].items())],
+        handling=None if details is None else AdminAiHandlingCounts(**details[1]),
+    )
+
+
+def _serialize_ai_model_usage(model: str, amounts: dict[str, int]) -> AdminAiModelUsage:
+    tokens = {name: amounts.get(name, 0) for name in ("input", "cached", "output")}
+    if model == DECISION_MODEL:
+        cost = estimate_decision_cost_krw(tokens["input"])
+    else:
+        cost = estimate_cost_krw(
+            input_tokens=tokens["input"], cached_input_tokens=tokens["cached"], output_tokens=tokens["output"]
+        )
+    return AdminAiModelUsage(
+        model=model,
+        question_count=amounts.get("questions", 0),
+        input_tokens=tokens["input"],
+        cached_input_tokens=tokens["cached"],
+        output_tokens=tokens["output"],
+        estimated_cost_krw=round(cost, 2),
     )
 
 

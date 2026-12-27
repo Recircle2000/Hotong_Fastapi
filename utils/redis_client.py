@@ -141,6 +141,48 @@ def delete_pattern(pattern: str) -> int:
         return 0
 
 
+def increment_counter(key: str, field: str, expire: int) -> None:
+    """
+    한 키 안에서 항목별 횟수를 1 늘립니다. Redis를 쓸 수 없으면 세지 않고 넘어갑니다.
+    """
+    add_to_counters(key, {field: 1}, expire)
+
+
+def add_to_counters(key: str, amounts: dict[str, int], expire: int) -> None:
+    """
+    한 키 안에서 여러 항목을 각각의 양만큼 한 번에 늘립니다. Redis를 쓸 수 없으면 세지 않고 넘어갑니다.
+    """
+    if not redis_available():
+        return
+    try:
+        pipe = redis_client.pipeline()
+        for field, amount in amounts.items():
+            pipe.hincrby(key, field, amount)
+        pipe.expire(key, expire)
+        pipe.execute()
+    except Exception as e:
+        if _is_connection_error(e):
+            _mark_redis_down(e)
+        else:
+            print(f"Redis 횟수 기록 오류: {e}")
+
+
+def read_counters(key: str) -> dict[str, int] | None:
+    """
+    increment_counter로 센 항목별 횟수를 읽습니다. Redis를 쓸 수 없으면 None입니다.
+    """
+    if not redis_available():
+        return None
+    try:
+        return {field: int(count) for field, count in redis_client.hgetall(key).items()}
+    except Exception as e:
+        if _is_connection_error(e):
+            _mark_redis_down(e)
+        else:
+            print(f"Redis 횟수 조회 오류: {e}")
+        return None
+
+
 def acquire_lock(key: str, token: str, ttl_seconds: int) -> bool | None:
     """
     여러 프로세스 중 하나만 작업하도록 잠금을 잡습니다.
