@@ -45,6 +45,7 @@ from services.ai_local_lookup import (
     build_city_bus_local_lookup,
     build_taxi_lookup,
 )
+from services.ai_question_stats import CACHED, question_kind, record_question_kind
 from services.ai_time_parser import build_turn_date_time_hint, format_hm, weekday_korean
 from services.ai_tools import (
     ToolExecutionResult,
@@ -293,6 +294,16 @@ def _drop_empty_args(args: dict[str, Any], now: datetime) -> dict[str, Any]:
     return result
 
 
+def _count_question(req: AiChatRequest, calls: Sequence[tuple[str, dict[str, Any]]] | None, now: datetime) -> None:
+    """질문 종류별 횟수만 남긴다. [calls]가 None이면 공용 캐시로 답한 질문이다."""
+    cleaned = [(name, _drop_empty_args(args, now)) for name, args in calls or ()]
+    record_question_kind(
+        CACHED if calls is None else question_kind(cleaned, now),
+        is_first=not req.history and not (req.recent_context or "").strip(),
+        now=now,
+    )
+
+
 async def _execute_tool(
     *,
     db: Session,
@@ -411,6 +422,7 @@ async def run_ai_chat_turn(
             cache_hit=True,
             now=current_now,
         )
+        _count_question(req, None, current_now)
         return AiChatResponse(
             text=str(cached.get("text") or ""),
             cards=list(cached.get("cards") or []),
@@ -464,6 +476,7 @@ async def run_ai_chat_turn(
     light_prompt: str | None = None
     tool_runs: list[tuple[str, ToolExecutionResult]] = []
     guide_calls: list[tuple[dict[str, Any], ToolExecutionResult]] = []
+    all_calls: list[tuple[str, dict[str, Any]]] = []
     usage_recorded = False
     turn_cost_krw = 0.0
 
@@ -491,6 +504,7 @@ async def run_ai_chat_turn(
             if not res.function_calls:
                 final_raw_text = res.text
                 break
+            all_calls.extend((fc.name, fc.args) for fc in res.function_calls)
 
             # 모델의 functionCall 파트를 그대로 히스토리에 추가
             contents.append({"role": "model", "parts": res.raw_model_parts})
@@ -626,6 +640,7 @@ async def run_ai_chat_turn(
             now=current_now,
         )
         usage_recorded = True
+        _count_question(req, all_calls, current_now)
         for miss_args in _unanswered_guide_calls(guide_calls, final_text, only_guides=len(guide_calls) == len(tool_runs)):
             record_guide_miss(
                 db, query=miss_args.get("query"), topic=miss_args.get("topic"), now=current_now
@@ -716,6 +731,7 @@ async def stream_ai_chat_turn(
             cache_hit=True,
             now=current_now,
         )
+        _count_question(req, None, current_now)
         yield (
             "step",
             {
@@ -783,6 +799,7 @@ async def stream_ai_chat_turn(
     light_prompt: str | None = None
     tool_runs: list[tuple[str, ToolExecutionResult]] = []
     guide_calls: list[tuple[dict[str, Any], ToolExecutionResult]] = []
+    all_calls: list[tuple[str, dict[str, Any]]] = []
     streamed_any_delta = False
     usage_recorded = False
     turn_cost_krw = 0.0
@@ -855,6 +872,7 @@ async def stream_ai_chat_turn(
             if not res.function_calls:
                 final_raw_text = res.text
                 break
+            all_calls.extend((fc.name, fc.args) for fc in res.function_calls)
 
             if allow_local_lookup and round_idx == 0:
                 local_lookup = build_city_bus_local_lookup(
@@ -1040,6 +1058,7 @@ async def stream_ai_chat_turn(
             now=current_now,
         )
         usage_recorded = True
+        _count_question(req, all_calls, current_now)
         for miss_args in _unanswered_guide_calls(guide_calls, final_text, only_guides=len(guide_calls) == len(tool_runs)):
             record_guide_miss(
                 db, query=miss_args.get("query"), topic=miss_args.get("topic"), now=current_now

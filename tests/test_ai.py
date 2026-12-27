@@ -1045,6 +1045,55 @@ class TestAiServer(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(ai_chat._drop_empty_args(args, now), expected)
 
+    def test_question_kinds_are_counted_without_question_text(self) -> None:
+        from schemas.ai import AiChatRequest
+        from services import ai_question_stats as stats
+
+        now = kst("2026-12-22T14:00:00")
+        for calls, expected in (
+            ([], "no_tool"),
+            ([("get_shuttle", {}), ("get_subway", {})], "multiple"),
+            ([("get_weather", {"campus": "아산", "date": "2026-12-22"})], "weather_now"),
+            ([("get_weather", {"date": "2026-12-23"})], "weather_other"),
+            ([("get_weather", {"time": "18:00"})], "weather_other"),
+            ([("get_notices", {"limit": 3})], "notices_latest"),
+            ([("get_notices", {"keyword": "홍길동"})], "notices_search"),
+            ([("get_campus_guide", {"topic": "shuttle_fare", "query": "셔틀 요금"})], "guide:shuttle_fare"),
+            # 모델이 정해 둔 이름이 아닌 값을 써도 그대로 남기지 않는다.
+            ([("get_campus_guide", {"topic": "010-1234-5678"})], "guide:other"),
+            ([("홍길동", {})], "unknown"),
+        ):
+            with self.subTest(expected=expected, calls=calls):
+                self.assertEqual(stats.question_kind(calls, now), expected)
+
+        async def stream(message: str, turns: list, **kwargs) -> None:
+            async for _ in ai_chat.stream_ai_chat_turn(
+                db=self.db,
+                req=AiChatRequest(message=message, campus="아산", **kwargs),
+                gemini_client=FakeGeminiClient(turns),
+                now=now,
+            ):
+                pass
+
+        history = [{"role": "user", "text": "안녕"}, {"role": "assistant", "text": "안녕하세요"}]
+        with patch("services.ai_question_stats.increment_counter") as count:
+            self._run_turn("고마워", [self._text_turn("천만에요!")])
+            asyncio.run(stream("고마워", [self._text_turn("천만에요!")], history=history))
+            shuttle = {"origin": "아산캠퍼스", "destination": "천안아산역", "afterTime": "none"}
+            asyncio.run(stream("홍길동 셔틀", [self._tool_turn("get_shuttle", shuttle), self._text_turn("네")]))
+            with patch("services.ai_chat.get_cached_ai_response", return_value={"text": "맑아요", "cards": []}):
+                asyncio.run(stream("오늘 날씨", []))
+        self.assertEqual(
+            [c.args[1] for c in count.call_args_list],
+            ["first|no_tool", "follow_up|no_tool", "first|get_shuttle", "first|cached"],
+        )
+        self.assertNotIn("홍길동", str(count.call_args_list))
+        self.assertEqual({c.args[0][:-7] for c in count.call_args_list}, {"ai:question-kinds:"})
+
+        text = stats.format_question_kinds({"first|get_shuttle": 3, "first|weather_now": 1})
+        self.assertIn("첫 질문 4건\n  get_shuttle: 3건 (75%)\n  weather_now: 1건 (25%)", text)
+        self.assertIn("이어진 질문 0건", text)
+
     def test_tool_calls_must_follow_schema(self) -> None:
         import httpx
 
