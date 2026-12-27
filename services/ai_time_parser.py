@@ -228,6 +228,9 @@ def resolve_korean_date(text: str, now: datetime) -> ResolvedKoreanDate | None:
     if m_iso:
         try:
             d = date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+            # 연말에 모델이 "1월 1일"을 올해로 적는 일이 있어 "M월 D일"과 같은 기준으로 내년으로 본다.
+            if d.year == today.year and (d - today).days < -30:
+                d = d.replace(year=d.year + 1)
             return ResolvedKoreanDate(target_date=d)
         except ValueError:
             pass

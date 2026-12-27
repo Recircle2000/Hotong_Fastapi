@@ -2027,11 +2027,14 @@ def verify_answer_against_cards(
     model_text: str,
     cards: list[dict[str, Any]],
     other_results: Iterable[ToolExecutionResult] = (),
+    *,
+    needs_departure: bool = True,
 ) -> tuple[str, bool, str | None]:
     """단일 교통 카드(셔틀·시내버스)와 답변의 시각·실시간 위치를 대조해 다르면 카드 내용으로 바꾼다.
 
     앱은 서버 답을 다시 검사하지 않으므로 여기서 모두 확인한다.
     [other_results]는 안내처럼 카드 없이 함께 조회한 결과다. 거기 나온 시각은 지어낸 것이 아니다.
+    [needs_departure]가 False면 걸리는 시간처럼 출발 시각을 묻지 않은 질문이라 시각을 말하지 않아도 된다.
     """
     if len(cards) != 1:
         return model_text, False, None
@@ -2054,7 +2057,7 @@ def verify_answer_against_cards(
             reason = _live_bus_mismatch(model_text, card.get("livePositions") or [])
         elif not rides:
             reason = None if _NO_SERVICE_PATTERN.search(model_text) else "운행 없음 결과를 잘못 말함"
-        elif not any(rides[0]["departureTime"] in cands for _, cands in clocks):
+        elif needs_departure and not any(rides[0]["departureTime"] in cands for _, cands in clocks):
             reason = f"핵심 출발 시각({rides[0]['departureTime']}) 누락"
     if reason is None:
         return model_text, False, None

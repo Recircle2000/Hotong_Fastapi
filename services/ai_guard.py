@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_INPUT_USD_PER_1M = 0.25
 DEFAULT_CACHED_INPUT_USD_PER_1M = 0.025
 DEFAULT_OUTPUT_USD_PER_1M = 1.50
+DEFAULT_DECISION_USD_PER_1M = 0.10  # Gemini Decision 2 입력. 출력은 무료다.
 DEFAULT_USD_TO_KRW = 1450.0
 
 # 기본 레이트 리밋 (캠퍼스 공용 Wi-Fi를 고려해 IP 한도는 넉넉하게, 기기 한도는 합리적으로)
@@ -114,6 +115,13 @@ def estimate_cost_krw(
         + (safe_out * out_rate)
     ) / 1_000_000.0
     return usd * fx
+
+
+def decision_tokens_as_input(tokens: int) -> int:
+    """Decision 2 토큰을 같은 값의 Gemini 입력 토큰 수로 바꾼다. 월별 비용을 누적 토큰으로 계산하기 때문이다."""
+    in_rate = _env_float("AI_INPUT_USD_PER_1M", DEFAULT_INPUT_USD_PER_1M)
+    decision_rate = _env_float("AI_DECISION_USD_PER_1M", DEFAULT_DECISION_USD_PER_1M)
+    return math.ceil(max(0, tokens) * decision_rate / in_rate) if in_rate > 0 else 0
 
 
 def current_year_month(now: datetime | None = None) -> str:

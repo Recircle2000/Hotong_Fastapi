@@ -1,0 +1,11 @@
+# 로컬에서 질문을 Gemini Decision 2로 이해하게 할 때 함께 지정한다.
+# AI_DECISION_KEY_FILE에는 Vertex 서비스 계정 키 파일의 경로를 넣는다. 키 파일은 저장소에 두지 않는다.
+# AI_DECISION_KEY_FILE=~/.config/hotong/vertex-decision.json \
+#   docker compose -f docker-compose.yml -f docker-compose.ai-decision.yml up -d --build --no-deps api
+# 되돌리기: docker compose up -d --no-deps api
+services:
+  api:
+    environment:
+      AI_DECISION_CREDENTIALS_FILE: /run/secrets/vertex-decision.json
+    volumes:
+      - ${AI_DECISION_KEY_FILE:?서비스 계정 키 파일 경로가 필요합니다}:/run/secrets/vertex-decision.json:ro

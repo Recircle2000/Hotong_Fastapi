@@ -20,6 +20,12 @@ from utils.redis_client import increment_counter, read_counters
 _KEY_PREFIX = "ai:question-kinds:"
 _KEEP_SECONDS = 400 * 24 * 60 * 60  # 지난달·작년 같은 달과 견줄 수 있게 13개월 보관
 
+# 질문을 처리한 방식
+SENTENCE = "sentence"  # Decision 2가 이해하고 서버가 문장을 썼다.
+LIGHT = "light"  # Decision 2가 이해하고 GEMINI_MODEL이 문장만 썼다.
+APP = "app"  # Decision 2가 이해하고 앱이 답했다.
+PASSED = "passed"  # GEMINI_MODEL이 처음부터 맡았다.
+
 CACHED = "cached"
 NO_TOOL = "no_tool"
 MULTIPLE = "multiple"
@@ -52,9 +58,21 @@ def record_question_kind(kind: str, *, is_first: bool, now: datetime) -> None:
     increment_counter(f"{_KEY_PREFIX}{month}", f"{turn}|{kind}", expire=_KEEP_SECONDS)
 
 
+def record_reader(*, handling: str, is_follow_up: bool, now: datetime) -> None:
+    """Decision 2가 읽은 질문을 결국 어떻게 처리했는지 센다."""
+    month = now.astimezone(KST).strftime("%Y-%m")
+    turn = "reader_follow_up" if is_follow_up else "reader"
+    increment_counter(f"{_KEY_PREFIX}{month}", f"{turn}|{handling}", expire=_KEEP_SECONDS)
+
+
 def format_question_kinds(counts: dict[str, int]) -> str:
     lines = []
-    for turn, label in (("first", "첫 질문"), ("follow_up", "이어진 질문")):
+    for turn, label in (
+        ("first", "첫 질문"),
+        ("follow_up", "이어진 질문"),
+        ("reader", "Decision 2가 읽은 첫 질문"),
+        ("reader_follow_up", "Decision 2가 읽은 이어진 질문"),
+    ):
         rows = {field.split("|", 1)[1]: n for field, n in counts.items() if field.startswith(f"{turn}|")}
         total = sum(rows.values())
         lines.append(f"{label} {total}건")
