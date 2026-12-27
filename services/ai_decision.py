@@ -2,12 +2,14 @@
 
 Decision 2는 글을 쓰지 않고 정해 둔 보기 중 하나와 확신도만 돌려주는 싼 모델이다.
 확신이 낮거나, 보기에 없는 장소·날짜이거나, 두 가지를 함께 물었으면 넘기고(None) 기존 Gemini가 처음부터 답한다.
-AI_DECISION_CREDENTIALS_FILE이 없으면 쓰지 않는다. 이 API는 API 키가 아니라 서비스 계정으로만 부를 수 있다.
+AI_DECISION_CREDENTIALS_B64나 AI_DECISION_CREDENTIALS_FILE이 없으면 쓰지 않는다. 이 API는 API 키가 아니라 서비스 계정으로만 부를 수 있다.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import logging
 import os
 import re
@@ -608,23 +610,34 @@ def _resolve_times(
 # ---------------------------------------------------------------------------
 # API 호출
 # ---------------------------------------------------------------------------
+def _key_setting(name: str) -> str:
+    return (os.getenv(name) or "").strip()
+
+
+def _read_key() -> dict[str, Any]:
+    """서비스 계정 키. 파일 경로가 있으면 파일을, 없으면 .env에 base64로 넣은 값을 읽는다."""
+    path = _key_setting("AI_DECISION_CREDENTIALS_FILE")
+    if path:
+        with open(path, encoding="utf-8") as file:
+            return json.load(file)
+    return json.loads(base64.b64decode(_key_setting("AI_DECISION_CREDENTIALS_B64")))
+
+
 class _Session:
     """서비스 계정 로그인을 프로세스에서 한 번만 하고, 토큰이 만료될 때만 새로 받는다."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._path = ""
         self._credentials: Any = None
         self.paused_until = 0.0
 
-    def token(self, path: str) -> tuple[str, str]:
+    def token(self) -> tuple[str, str]:
         from google.auth.transport.requests import Request
         from google.oauth2 import service_account
 
         with self._lock:
-            if self._credentials is None or self._path != path:
-                self._credentials = service_account.Credentials.from_service_account_file(path, scopes=[_SCOPE])
-                self._path = path
+            if self._credentials is None:
+                self._credentials = service_account.Credentials.from_service_account_info(_read_key(), scopes=[_SCOPE])
             if not self._credentials.valid:
                 self._credentials.refresh(Request())
             return self._credentials.token, self._credentials.project_id
@@ -634,7 +647,7 @@ _session = _Session()
 
 
 def is_decision_enabled() -> bool:
-    return bool((os.getenv("AI_DECISION_CREDENTIALS_FILE") or "").strip())
+    return bool(_key_setting("AI_DECISION_CREDENTIALS_FILE") or _key_setting("AI_DECISION_CREDENTIALS_B64"))
 
 
 def _build_request(message: str, now: datetime, history: Sequence[AiHistoryMessage]) -> dict[str, Any]:
@@ -668,8 +681,7 @@ def _build_request(message: str, now: datetime, history: Sequence[AiHistoryMessa
 
 
 async def _ask(message: str, now: datetime, history: Sequence[AiHistoryMessage] = ()) -> dict[str, Any]:
-    path = (os.getenv("AI_DECISION_CREDENTIALS_FILE") or "").strip()
-    token, project = await asyncio.wait_for(asyncio.to_thread(_session.token, path), timeout=5)
+    token, project = await asyncio.wait_for(asyncio.to_thread(_session.token), timeout=5)
     async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
         response = await client.post(
             _URL.format(project=project),
