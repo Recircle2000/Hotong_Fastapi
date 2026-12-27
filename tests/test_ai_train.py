@@ -318,6 +318,7 @@ class TestTrainTimetable(unittest.TestCase):
             patch.object(train_timetable, "get_cache", self.cache.get),
             patch.object(train_timetable, "set_cache", lambda key, data, expire=None: self.cache.update({key: data})),
             patch.object(train_timetable, "load_stations", load_stations),
+            patch.object(train_timetable, "_paused_until", 0.0),
             patch.object(
                 train_timetable.httpx, "AsyncClient",
                 lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
@@ -350,9 +351,20 @@ class TestTrainTimetable(unittest.TestCase):
         self.assertEqual(self.calls, 2)
         self.assertNotIn("비밀", str(logs.output))
 
+    def test_source_failure_is_not_asked_again_at_once(self) -> None:
+        good, self.reply = self.reply, httpx.Response(500)
+        for _ in range(2):
+            with self.assertRaises(TrainDataError):
+                self.load()
+        self.assertEqual(self.calls, 1)
+        train_timetable._paused_until -= train_timetable._PAUSE_SECONDS
+        self.reply = good
+        self.assertEqual(len(self.load()), 1)
+
     def test_errors_do_not_expose_the_key(self) -> None:
         for reply in (httpx.Response(403), httpx.Response(200, text="<xml/>"), httpx.Response(200, json=self.body({}, "22"))):
             self.reply = reply
+            train_timetable._paused_until = 0.0
             with self.assertRaises(TrainDataError) as caught:
                 self.load()
             self.assertNotIn("비밀", str(caught.exception))

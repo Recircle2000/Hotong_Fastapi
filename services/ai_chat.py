@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -375,6 +376,8 @@ async def _execute_tool(
             now=now,
         )
     if tool_name == TRAIN_TOOL:
+        # 앞서 셔틀을 조회했을 수 있다. 공공데이터 응답을 기다리는 동안 DB 커넥션을 점유하지 않도록 먼저 반납한다.
+        db.rollback()
         return await run_get_train(
             args=args, user_message=user_message, now=now, history=history, earlier=earlier
         )
@@ -469,6 +472,21 @@ async def _read_easy_question(
     if decision.routed is not None:
         try:
             easy = await _look_up_easy_question(db=db, req=req, now=now, routed=decision.routed)
+        except asyncio.CancelledError:
+            # 조회를 기다리는 동안 연결이 끊겨도 이미 쓴 토큰은 정산한다.
+            try:
+                _settle_usage(
+                    db,
+                    total_in=decision_tokens_as_input(decision.input_tokens),
+                    total_cached_in=0,
+                    total_out=0,
+                    decision_tokens=decision.input_tokens,
+                    now=now,
+                )
+            except Exception:
+                db.rollback()
+                logger.exception("Failed to record cancelled Decision 2 usage")
+            raise
         except Exception:
             db.rollback()
             logger.exception("Easy question lookup failed")

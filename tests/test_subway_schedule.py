@@ -94,7 +94,7 @@ class SubwayScheduleRefreshTests(unittest.TestCase):
     def test_broken_or_partial_responses_are_failures(self) -> None:
         for bad in (
             None, [], {}, {"response": {}}, {"response": {"body": {"items": ""}}}, response(),
-            response("10:00:00", total=2), {"RESULT": {"CODE": "ERROR-500"}}, RuntimeError("boom"),
+            response("10:00:00", total=2), response(*["10:00:00"] * 200, total=201), {"RESULT": {"CODE": "ERROR-500"}}, RuntimeError("boom"),
         ):
             with self.subTest(bad=bad):
                 self.assertEqual(self.refresh([KEY], lambda key, n: bad), [KEY])

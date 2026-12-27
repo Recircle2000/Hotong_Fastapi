@@ -27,7 +27,7 @@ SUBWAY_CACHE_TTL = 10  # 30초마다 업데이트
 # 매일 받는 시간표: (역, 방향, 요일)
 ScheduleKey = Tuple[str, str, str]
 SCHEDULE_LINE = "1호선"
-SCHEDULE_PAGE_SIZE = 100
+SCHEDULE_PAGE_SIZE = 200
 SCHEDULE_KEYS: List[ScheduleKey] = [
     (station, direction, day_type)
     for station in ("천안", "아산")
@@ -278,7 +278,7 @@ def parse_schedule_items(data, station: str, direction: str, day_type: str) -> L
         if isinstance(items, dict):
             items = [items]
         items = [item for item in items if item.get("trainno") or item.get("trainNo")]
-        expected = min(int(total or 0), SCHEDULE_PAGE_SIZE)
+        expected = int(total or 0)
     except (KeyError, TypeError, ValueError, AttributeError):
         return []
     if len(items) < expected:

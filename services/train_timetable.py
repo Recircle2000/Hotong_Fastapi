@@ -27,6 +27,7 @@ _BASE_URL = "https://apis.data.go.kr/1613000/TrainInfo"
 _TIMEOUT = httpx.Timeout(8.0, connect=4.0)
 _MAX_PARALLEL = 4
 _ROWS = 500
+_PAUSE_SECONDS = 30  # 공공데이터가 멈추면 질문마다 기다리지 않도록 잠시 부르지 않는다.
 
 _STATIONS_KEY = "train:stations:v1"
 _STATIONS_KEEP_SECONDS = 30 * 24 * 60 * 60
@@ -40,6 +41,7 @@ _TOURIST_NUMBERS = range(2500, 2600)
 _TOURIST_NAMES = {250: "동해산타열차", 251: "백두대간협곡열차", 252: "남도해양열차", 254: "정선아리랑열차", 255: "서해금빛열차"}
 
 _stations_memory: tuple[float, dict[str, str]] | None = None
+_paused_until = 0.0
 
 
 class TrainDataError(Exception):
@@ -74,9 +76,12 @@ class Train:
 
 
 async def _request(client: httpx.AsyncClient, operation: str, **params: Any) -> list[dict[str, Any]]:
+    global _paused_until
     api_key = os.getenv("API_KEY")
     if not api_key:
         raise TrainDataError("API_KEY가 설정되지 않았습니다.")
+    if time.monotonic() < _paused_until:
+        raise TrainDataError(f"{operation}: 방금 실패해 잠시 쉬는 중")
     query = urlencode({"_type": "json", "numOfRows": _ROWS, "pageNo": 1, **params})
     url = f"{_BASE_URL}/{operation}?{query}&serviceKey={quote(unquote(api_key), safe='')}"
     try:
@@ -87,6 +92,7 @@ async def _request(client: httpx.AsyncClient, operation: str, **params: Any) -> 
             raise TrainDataError(f"{operation}: 응답 코드 {body['header']['resultCode']}")
         items = body["body"].get("items") or {}
     except httpx.HTTPError as exc:
+        _paused_until = time.monotonic() + _PAUSE_SECONDS
         # 예외 문구에는 인증키가 든 URL이 들어 있어 종류만 남긴다.
         raise TrainDataError(f"{operation}: {type(exc).__name__}") from None
     except (ValueError, KeyError, TypeError, AttributeError):

@@ -640,6 +640,28 @@ class TestEasyQuestionFlow(unittest.TestCase):
         with patch.object(ai_question_stats, "read_counters", return_value=None):
             self.assertIsNone(ai_question_stats.read_monthly_details("2026-12"))
 
+    def test_train_lookup_releases_the_db_while_waiting(self) -> None:
+        db, order = MagicMock(), []
+        db.rollback.side_effect = lambda: order.append("rollback")
+
+        async def get_train(**_):
+            order.append("train")
+            return self.FOUND
+
+        with patch.object(ai_chat, "run_get_train", get_train):
+            asyncio.run(
+                ai_chat._execute_tool(
+                    db=db, tool_name="get_train", args={}, default_campus="아산", user_message="셔틀 타고 KTX", now=NOW
+                )
+            )
+        self.assertEqual(order, ["rollback", "train"])
+
+    def test_disconnect_during_lookup_still_records_decision_cost(self) -> None:
+        with patch.object(ai_chat, "_look_up_easy_question", AsyncMock(side_effect=asyncio.CancelledError)):
+            with self.assertRaises(asyncio.CancelledError):
+                self.run_turn(self.SHUTTLE, self.FOUND)
+        self.assertEqual(self.used["input_tokens"], ai_guard.decision_tokens_as_input(2000))
+
     def test_unclear_conversations_skip_decision(self) -> None:
         just_asked = [AiHistoryMessage(role="user", text="셔틀")]
         for request in ({"history": just_asked}, {"recent_context": "셔틀 18:30"}, {"message": "셔틀 언제야\n(천안역)"}):
