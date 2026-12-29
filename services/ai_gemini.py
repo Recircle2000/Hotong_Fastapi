@@ -421,12 +421,12 @@ def select_tool_declarations(
     allow_ask: bool = True,
     allow_current_location: bool = False,
     allow_taxi_party: bool = False,
+    allowed_tools: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """모든 호통 도구 스키마를 항상 동일 순서로 고정 주입한다.
+    """호통 도구 스키마를 동일 순서로 주입한다.
 
-    키워드 누락으로 도구가 빠지는 문제("비가 올지도" 등)를 원천 차단하고,
-    시스템 프롬프트 + 도구 스키마 프리픽스를 고정해 Vertex AI 자동 캐시 적중률을 높인다.
-    안내(FAQ)는 주제만 고르게 하고 서버가 찾으므로, 안내가 늘어도 스키마는 커지지 않는다.
+    [allowed_tools]가 주어지면 해당 도구만 추려 3.1 입력 토큰을 줄인다.
+    None이면 모든 도구를 주입한다.
     [allow_ask]가 False면 방금 되물었거나 조건이 이미 정해진 턴이므로 역질문 도구를 뺀다.
     [allow_current_location]이 True면 시내버스 도구에 현재 위치 인자를 더한다.
     [allow_taxi_party]가 True면 택시팟 찾기 도구를 더한다.
@@ -435,13 +435,13 @@ def select_tool_declarations(
     tools = [
         t if name == "ask_user" else _with_needs_more(t)
         for name, t in TOOL_DECLARATIONS.items()
-        if allow_ask or name != "ask_user"
+        if (allow_ask or name != "ask_user") and (allowed_tools is None or name in allowed_tools)
     ]
     if allow_current_location:
         tools = [_with_current_location(t) if t["name"] == "get_city_bus" else t for t in tools]
-    if allow_taxi_party:
+    if allow_taxi_party and (allowed_tools is None or TAXI_PARTY_TOOL in allowed_tools):
         # ask_user는 항상 마지막에 둔다.
-        end = len(tools) - 1 if tools[-1]["name"] == "ask_user" else len(tools)
+        end = len(tools) - 1 if tools and tools[-1]["name"] == "ask_user" else len(tools)
         tools.insert(end, _TAXI_PARTY_DECLARATION)
     return tools
 

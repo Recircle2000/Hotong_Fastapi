@@ -40,7 +40,7 @@ _TOPIC_PATTERNS: dict[str, re.Pattern[str]] = {
     "get_city_bus": re.compile(r"버스|\d+\s*번|순환\s*5"),
     "get_subway": re.compile(r"지하철|1호선|전철"),
     # 'KTX역'은 장소 이름이라 열차를 물은 것으로 보지 않는다.
-    "get_train": re.compile(r"기차(?!\s*역)|열차|ktx(?!\s*역)|srt|itx|무궁화|새마을|코레일", re.IGNORECASE),
+    "get_train": re.compile(r"기차(?!\s*역)|열차|ktx(?!\s*역)|케텍스(?!\s*역)|케이티엑스|srt|itx|무궁화|새마을|누리로|코레일", re.IGNORECASE),
     "get_weather": re.compile(
         r"날씨|기온|온도|우산|미세먼지|더워|추워|(?:비|눈)(?:가|이|도|는)?\s*(?:와|오|올|내|예보|소식)"
     ),

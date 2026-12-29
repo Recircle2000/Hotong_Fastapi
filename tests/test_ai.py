@@ -896,7 +896,7 @@ class TestAiServer(unittest.TestCase):
         self.assertEqual(lookup, {"tool": "get_city_bus", "args": {"campus": "천안", "route": "24"}})
         # 답변용 2차 호출 없이 끝나고, 첫 호출 사용량은 정산된다.
         self.assertEqual(len(calls), 1)
-        self.assertEqual([name for name, _ in events], ["local_lookup", "done"])
+        self.assertEqual([name for name, _ in events], ["step", "step", "local_lookup", "done"])
         self.assertEqual(events[-1][1]["text"], "")
         self.assertEqual(events[-1][1]["usage"]["input_tokens"], 600)
 
@@ -1005,8 +1005,8 @@ class TestAiServer(unittest.TestCase):
 
         taxi = GeminiFunctionCall(name="find_taxi_party", args=args)
         events, calls = ask([taxi])
-        self.assertEqual([name for name, _ in events], ["local_lookup", "done"])
-        self.assertEqual(events[0][1], lookup)
+        self.assertEqual([name for name, _ in events], ["step", "step", "local_lookup", "done"])
+        self.assertEqual(next(data for name, data in events if name == "local_lookup"), lookup)
         self.assertEqual(events[-1][1]["text"], "")
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["tools"][-2:], ["find_taxi_party", "ask_user"])
@@ -2580,7 +2580,9 @@ class TestAiServer(unittest.TestCase):
                 gemini_client=_PartialStreamClient(),
                 now=kst("2026-12-24T14:00:00"),
             )
-            ev, _ = await gen.__anext__()
+            ev = ""
+            while ev != "delta":
+                ev, _ = await gen.__anext__()
             self.assertEqual(ev, "delta")
             await gen.aclose()
 

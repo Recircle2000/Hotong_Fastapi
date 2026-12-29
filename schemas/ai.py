@@ -83,6 +83,16 @@ class AiClarificationPayload(BaseModel):
 AiClarificationPayload.model_rebuild()
 
 
+class AiUsagePayload(BaseModel):
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost_krw: float = 0.0
+    cache_hit: bool = False
+    model: str = ""
+
+
 class AiThoughtStepPayload(BaseModel):
     id: str
     label: str
@@ -92,16 +102,7 @@ class AiThoughtStepPayload(BaseModel):
     is_tool: bool = False
     debug_input: str | None = None
     debug_output: str | None = None
-
-
-class AiUsagePayload(BaseModel):
-    input_tokens: int = 0
-    cached_input_tokens: int = 0
-    output_tokens: int = 0
-    total_tokens: int = 0
-    estimated_cost_krw: float = 0.0
-    cache_hit: bool = False
-    model: str = ""
+    usage: AiUsagePayload | None = None
 
 
 class AiQuotaPayload(BaseModel):

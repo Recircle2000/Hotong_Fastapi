@@ -31,6 +31,7 @@ from services.ai_decision import (
     DecisionResult,
     RoutedQuestion,
     describe_route,
+    suggest_tools_for_gemini,
     understand_question,
 )
 from services.ai_gemini import (
@@ -44,7 +45,12 @@ from services.ai_gemini import (
     get_gemini_model,
     select_tool_declarations,
 )
-from services.ai_guard import decision_tokens_as_input, record_ai_usage
+from services.ai_guard import (
+    decision_tokens_as_input,
+    estimate_cost_krw,
+    estimate_decision_cost_krw,
+    record_ai_usage,
+)
 from services.ai_guides import record_guide_miss
 from services.ai_light import (
     LIGHT_SYSTEM_INSTRUCTION,
@@ -440,19 +446,20 @@ async def _read_easy_question(
     db: Session,
     req: AiChatRequest,
     now: datetime,
+    allow_ask: bool = False,
     allow_local_lookup: bool = False,
     allow_taxi_lookup: bool = False,
     include_debug: bool = False,
-) -> tuple[_EasyQuestion | None, int, dict[str, Any] | None]:
-    """질문을 싼 모델로 이해하고 미리 조회한다. (쓸 수 있는 결과, Decision 2 토큰, 생각 과정 단계)를 반환한다.
+) -> tuple[_EasyQuestion | None, int, dict[str, Any] | None, set[str] | None]:
+    """질문을 싼 모델로 이해하고 미리 조회한다. (쓸 수 있는 결과, Decision 2 토큰, 생각 과정 단계, 추천 도구 집합)을 반환한다.
 
     조회 결과로 바로 답할 수 없으면 None을 돌려줘 기존 Gemini가 처음부터 다시 판단하게 한다.
     """
     if has_selected_condition(req.message):
-        return None, 0, None
+        return None, 0, None, None
     # 방금 되물었거나(히스토리가 사용자 메시지로 끝남) 앞 대화 없이 카드만 있으면 무엇을 이어받을지 알 수 없다.
     if req.history[-1].role == "user" if req.history else (req.recent_context or "").strip():
-        return None, 0, None
+        return None, 0, None, None
     # 외부 응답을 기다리는 동안 DB 커넥션을 점유하지 않도록 먼저 반납한다.
     db.rollback()
     started = time.monotonic()
@@ -462,16 +469,19 @@ async def _read_easy_question(
         now=now,
         history=req.history,
         recent_context=req.recent_context or "",
+        allow_ask=allow_ask,
         allow_local_lookup=allow_local_lookup,
         allow_taxi_lookup=allow_taxi_lookup,
     )
     if not decision.input_tokens:
-        return None, 0, None
+        return None, 0, None, None
     elapsed_ms = int((time.monotonic() - started) * 1000)
     easy = None
     if decision.routed is not None:
         try:
-            easy = await _look_up_easy_question(db=db, req=req, now=now, routed=decision.routed)
+            easy = await _look_up_easy_question(
+                db=db, req=req, now=now, routed=decision.routed, allow_ask=allow_ask
+            )
         except asyncio.CancelledError:
             # 조회를 기다리는 동안 연결이 끊겨도 이미 쓴 토큰은 정산한다.
             try:
@@ -492,15 +502,27 @@ async def _read_easy_question(
             logger.exception("Easy question lookup failed")
     if easy is None:
         handling = PASSED
+    elif easy.answer is not None or (easy.result is not None and easy.result.clarification is not None):
+        handling = SENTENCE
     elif easy.result is None:
         handling = APP
     else:
-        handling = SENTENCE if easy.answer is not None else LIGHT
+        handling = LIGHT
     record_reader(handling=handling, is_follow_up=bool(req.history), now=now)
     step = _understanding_step(
         req, decision, now, is_easy=easy is not None, elapsed_ms=elapsed_ms, include_debug=include_debug
     )
-    return easy, decision.input_tokens, step
+    candidate_tools = (
+        None
+        if easy is not None
+        else suggest_tools_for_gemini(
+            decision.answers,
+            message=req.message,
+            history=req.history,
+            recent_context=req.recent_context or "",
+        )
+    )
+    return easy, decision.input_tokens, step, candidate_tools
 
 
 def _settle_usage(
@@ -529,24 +551,113 @@ def _settle_usage(
     return cost
 
 
-def _compose_label(easy: _EasyQuestion | None) -> str:
-    return "시간표로 답변 작성 완료" if easy is not None and easy.answer is not None else "답변 정리 완료"
+def _model_label(model_id: str, *, include_debug: bool) -> str:
+    """디버그에서는 실제 모델명, 릴리즈에서는 친숙한 표시명을 돌려준다."""
+    normalized = (model_id or "").strip().lower()
+    if normalized == DECISION_MODEL:
+        return "Gemini Decision 2" if include_debug else "빠른 분류 AI"
+    if not include_debug:
+        return "정밀 AI"
+    if normalized.startswith("gemini-3.1-flash-lite"):
+        return "Gemini 3.1 Flash-Lite"
+    return model_id or "Gemini"
+
+
+def _cache_hit_detail(*, include_debug: bool) -> str:
+    return "공용 캐시 (AI 미호출)" if include_debug else "저장된 답변 사용"
+
+
+def _compose_label(easy: _EasyQuestion | None, *, answered_by_template: bool = False) -> str:
+    if answered_by_template:
+        return "시간표로 답변 작성 완료"
+    if easy is not None and easy.answer is not None:
+        return "시간표로 답변 작성 완료" if easy.turn.function_calls else "답변 작성 완료"
+    return "답변 작성 완료"
+
+
+def _compose_detail(
+    easy: _EasyQuestion | None,
+    *,
+    light_prompt: str | None,
+    model_used: str,
+    include_debug: bool,
+    answered_by_template: bool = False,
+) -> str:
+    if answered_by_template:
+        return "시간표 템플릿 (LLM 미사용)" if include_debug else "시간표 자동 정리"
+    if easy is not None and easy.answer is not None:
+        if easy.turn.function_calls:
+            return "시간표 템플릿 (LLM 미사용)" if include_debug else "시간표 자동 정리"
+        return "고정 안내 (LLM 미사용)" if include_debug else "기본 안내 응답"
+    label = _model_label(model_used, include_debug=include_debug)
+    if light_prompt is not None and include_debug:
+        return f"{label} (경량)"
+    return label
+
+
+def _clarification_card_answer(
+    tool_runs: Sequence[tuple[str, ToolExecutionResult]],
+    cards: Sequence[dict[str, Any]],
+    now: datetime,
+    *,
+    is_follow_up: bool,
+) -> str | None:
+    """되묻기 직전 이미 교통 카드 1건이 나왔으면 추가 LLM 호출 없이 정해진 문장으로 답한다."""
+    if len(cards) != 1:
+        return None
+    card_run = next((result for _, result in reversed(tool_runs) if result.card is not None), None)
+    if card_run is None:
+        return None
+    return write_ride_answer(card_run, now, is_follow_up=is_follow_up)
+
+
+def _step_usage_dict(
+    *,
+    model: str,
+    input_tokens: int,
+    cached_input_tokens: int = 0,
+    output_tokens: int = 0,
+) -> dict[str, Any]:
+    cost = (
+        estimate_decision_cost_krw(input_tokens)
+        if model == DECISION_MODEL
+        else estimate_cost_krw(
+            input_tokens=input_tokens,
+            cached_input_tokens=cached_input_tokens,
+            output_tokens=output_tokens,
+        )
+    )
+    return {
+        "input_tokens": input_tokens,
+        "cached_input_tokens": cached_input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
+        "estimated_cost_krw": round(cost, 4),
+        "cache_hit": False,
+        "model": model,
+    }
 
 
 def _understanding_step(
     req: AiChatRequest, decision: DecisionResult, now: datetime, *, is_easy: bool, elapsed_ms: int, include_debug: bool
-) -> dict[str, Any] | None:
-    """앱이 띄운 '질문 의도 파악 중' 단계를 이해한 내용으로 바꾼다. 기존 Gemini로 넘겼으면 개발용으로만 이유를 남긴다."""
-    if not is_easy and not include_debug:
-        return None
+) -> dict[str, Any]:
+    """질문 1차 의도 분류 단계를 디버그/릴리즈 모두에 내려준다."""
+    decision_label = _model_label(DECISION_MODEL, include_debug=include_debug)
+    if is_easy and decision.routed is not None:
+        route_desc = describe_route(decision.routed, now)
+        detail = f"{decision_label} · {route_desc}" if route_desc else decision_label
+        label = "질문 의도 분류 완료"
+    else:
+        detail = f"{decision_label} · 정밀 분석으로 전환"
+        label = "1차 의도 분류"
     step: dict[str, Any] = {
         "id": "analyze_intent",
-        "label": "질문 의도 파악 완료" if is_easy else "질문 의도 파악 중",
-        "status": "done" if is_easy else "running",
+        "label": label,
+        "status": "done",
+        "detail": detail,
+        "elapsed_ms": elapsed_ms,
         "is_tool": False,
     }
-    if is_easy and decision.routed is not None:
-        step |= {"detail": describe_route(decision.routed, now), "elapsed_ms": elapsed_ms}
     if include_debug:
         if is_easy:
             outcome = "직접 처리"
@@ -562,13 +673,26 @@ def _understanding_step(
         step |= {
             "debug_input": f"=== {DECISION_MODEL} ===\n이전 대화 {len(req.history)}건\n질문: {req.message}",
             "debug_output": f"{outcome}\n\n{chosen}",
+            "usage": _step_usage_dict(model=DECISION_MODEL, input_tokens=decision.input_tokens),
         }
     return step
 
 
 async def _look_up_easy_question(
-    *, db: Session, req: AiChatRequest, now: datetime, routed: RoutedQuestion
+    *, db: Session, req: AiChatRequest, now: datetime, routed: RoutedQuestion, allow_ask: bool = False
 ) -> _EasyQuestion | None:
+    if routed.direct_answer is not None:
+        direct_turn = GeminiTurnResult(
+            text=routed.direct_answer,
+            function_calls=[],
+            raw_model_parts=[],
+            input_tokens=0,
+            cached_input_tokens=0,
+            output_tokens=0,
+            model=DECISION_MODEL,
+        )
+        return _EasyQuestion(direct_turn, answer=routed.direct_answer)
+
     call = GeminiFunctionCall(name=routed.tool, args=routed.args)
     turn = GeminiTurnResult(
         text="",
@@ -593,6 +717,7 @@ async def _look_up_easy_question(
         default_campus=req.campus,
         user_message=routed.tool_message or req.message,
         now=now,
+        allow_ask=allow_ask and routed.tool == "ask_user",
         history=" ".join(h.text for h in req.history if h.role == "user"),
     )
     elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -651,6 +776,7 @@ async def run_ai_chat_turn(
                     id="cache_hit",
                     label="공용 캐시에서 즉시 응답",
                     status="done",
+                    detail=_cache_hit_detail(include_debug=include_debug),
                     elapsed_ms=0,
                     is_tool=False,
                 )
@@ -698,25 +824,42 @@ async def run_ai_chat_turn(
     usage_recorded = False
     turn_cost_krw = 0.0
 
-    easy, decision_tokens, understanding = await _read_easy_question(
-        db=db, req=req, now=current_now, include_debug=include_debug
+    easy, decision_tokens, understanding, candidate_tools = await _read_easy_question(
+        db=db, req=req, now=current_now, allow_ask=ask_allowed, include_debug=include_debug
     )
+    if candidate_tools is not None:
+        tool_declarations = select_tool_declarations(
+            req.message,
+            has_history=bool(req.history),
+            allow_ask=ask_allowed,
+            allowed_tools=candidate_tools,
+        )
     total_in = decision_tokens_as_input(decision_tokens)
-    if understanding is not None and easy is not None:
+    if understanding is not None:
         steps.append(AiThoughtStepPayload(**understanding))
+
+    compose_elapsed_ms: int | None = None
+    compose_usage: dict[str, Any] | None = None
+    deep_in = 0
+    deep_cached = 0
+    deep_out = 0
+    deep_elapsed_ms = 0
+    force_final_answer = False
+    answered_by_template = False
 
     # 3) Gemini <-> 내부 도구 루프 (최대 MAX_TOOL_ROUNDS)
     # 마지막 라운드에서도 tools 스키마는 유지하고 functionCallingConfig.mode="NONE"으로
     # 호출해야 Vertex AI가 기존 functionCall 이력을 참고해 정상 텍스트 답변을 생성한다.
     try:
         for round_idx in range(MAX_TOOL_ROUNDS + 1):
-            is_final_round = round_idx >= MAX_TOOL_ROUNDS
+            is_final_round = force_final_answer or round_idx >= MAX_TOOL_ROUNDS
             is_easy_round = easy is not None and round_idx == 0
             if is_easy_round:
                 res = easy.turn
             else:
                 # 외부 LLM 응답 대기 동안 DB 커넥션을 점유하지 않도록 먼저 반납한다.
                 db.rollback()
+                round_started = time.monotonic()
                 res = await client.generate(
                     **_model_call_args(
                         contents=contents,
@@ -725,6 +868,54 @@ async def run_ai_chat_turn(
                         light_prompt=light_prompt,
                     )
                 )
+                round_elapsed_ms = int((time.monotonic() - round_started) * 1000)
+                if res.function_calls:
+                    deep_in += res.input_tokens
+                    deep_cached += res.cached_input_tokens
+                    deep_out += res.output_tokens
+                    deep_elapsed_ms += round_elapsed_ms
+                    deep_step = AiThoughtStepPayload(
+                        id="analyze_deep",
+                        label="정밀 의도 파악 완료",
+                        status="done",
+                        detail=_model_label(res.model, include_debug=include_debug),
+                        elapsed_ms=deep_elapsed_ms,
+                        is_tool=False,
+                        usage=(
+                            AiUsagePayload(
+                                **_step_usage_dict(
+                                    model=res.model,
+                                    input_tokens=deep_in,
+                                    cached_input_tokens=deep_cached,
+                                    output_tokens=deep_out,
+                                )
+                            )
+                            if include_debug
+                            else None
+                        ),
+                    )
+                    steps = [s for s in steps if s.id != "analyze_deep"]
+                    steps.append(deep_step)
+                else:
+                    if round_idx == 0:
+                        steps.append(
+                            AiThoughtStepPayload(
+                                id="analyze_deep",
+                                label="정밀 의도 파악 완료",
+                                status="done",
+                                detail=_model_label(res.model, include_debug=include_debug),
+                                elapsed_ms=round_elapsed_ms,
+                                is_tool=False,
+                            )
+                        )
+                    compose_elapsed_ms = round_elapsed_ms
+                    if include_debug:
+                        compose_usage = _step_usage_dict(
+                            model=res.model,
+                            input_tokens=res.input_tokens,
+                            cached_input_tokens=res.cached_input_tokens,
+                            output_tokens=res.output_tokens,
+                        )
             total_in += res.input_tokens
             total_cached_in += res.cached_input_tokens
             total_out += res.output_tokens
@@ -739,6 +930,7 @@ async def run_ai_chat_turn(
             contents.append({"role": "model", "parts": res.raw_model_parts})
 
             response_parts: list[dict[str, Any]] = []
+            asked_in_round = False
             for fc in res.function_calls:
                 tool_seq += 1
                 t0 = time.monotonic()
@@ -775,6 +967,8 @@ async def run_ai_chat_turn(
                     cards.append(exec_res.card)
                 if exec_res.clarification is not None:
                     clarification_dict = exec_res.clarification
+                    if exec_res.payload.get("asked"):
+                        asked_in_round = True
 
                 steps.append(
                     AiThoughtStepPayload(
@@ -816,6 +1010,17 @@ async def run_ai_chat_turn(
                 result=exec_res,
             ):
                 break
+            if asked_in_round and cards:
+                # 이미 확보한 카드(예: 셔틀)를 답하고 되묻기 선택지를 띄운다. 추가 도구 호출(ask_user/get_train 재호출)을 막는다.
+                template_answer = _clarification_card_answer(
+                    tool_runs, cards, current_now, is_follow_up=bool(req.history)
+                )
+                if template_answer:
+                    final_raw_text = template_answer
+                    answered_by_template = True
+                    break
+                force_final_answer = True
+                continue
             if round_idx == 0 and len(res.function_calls) == 1:
                 light_prompt = build_light_prompt(
                     message=req.message,
@@ -845,21 +1050,38 @@ async def run_ai_chat_turn(
                 needs_departure=easy is None or easy.asks_ride_time,
             )
 
-        if include_debug:
-            debug_in = _build_debug_input(tool_declarations, turn_prompt, light_prompt, easy)
+        if clarification_model is None or cards:
+            debug_in = (
+                _build_debug_input(tool_declarations, turn_prompt, light_prompt, easy)
+                if include_debug
+                else None
+            )
             debug_out = (
-                f"[교정: {correction_reason}]\n원본: {final_raw_text}\n교정: {final_text}"
-                if corrected
-                else final_raw_text
+                (
+                    f"[교정: {correction_reason}]\n원본: {final_raw_text}\n교정: {final_text}"
+                    if corrected
+                    else final_raw_text
+                )
+                if include_debug
+                else None
             )
             steps.append(
                 AiThoughtStepPayload(
                     id="compose_answer",
-                    label=_compose_label(easy),
+                    label=_compose_label(easy, answered_by_template=answered_by_template),
                     status="done",
+                    detail=_compose_detail(
+                        easy,
+                        light_prompt=light_prompt,
+                        model_used=model_used,
+                        include_debug=include_debug,
+                        answered_by_template=answered_by_template,
+                    ),
+                    elapsed_ms=compose_elapsed_ms,
                     is_tool=False,
                     debug_input=debug_in,
                     debug_output=debug_out,
+                    usage=AiUsagePayload(**compose_usage) if compose_usage else None,
                 )
             )
 
@@ -971,6 +1193,7 @@ async def stream_ai_chat_turn(
                 "id": "cache_hit",
                 "label": "공용 캐시에서 즉시 응답",
                 "status": "done",
+                "detail": _cache_hit_detail(include_debug=include_debug),
                 "elapsed_ms": 0,
                 "is_tool": False,
             },
@@ -1043,22 +1266,41 @@ async def stream_ai_chat_turn(
     pending_est_in = 0
     pending_delta_chars = 0
 
-    easy, decision_tokens, understanding = await _read_easy_question(
+    easy, decision_tokens, understanding, candidate_tools = await _read_easy_question(
         db=db,
         req=req,
         now=current_now,
+        allow_ask=ask_allowed,
         allow_local_lookup=allow_local_lookup,
         allow_taxi_lookup=allow_taxi_lookup,
         include_debug=include_debug,
     )
+    if candidate_tools is not None:
+        tool_declarations = select_tool_declarations(
+            req.message,
+            has_history=bool(req.history),
+            allow_ask=ask_allowed,
+            allow_current_location=allow_local_lookup,
+            allow_taxi_party=allow_taxi_lookup,
+            allowed_tools=candidate_tools,
+        )
     total_in = decision_tokens_as_input(decision_tokens)
+
+    compose_elapsed_ms: int | None = None
+    compose_usage: dict[str, Any] | None = None
+    deep_in = 0
+    deep_cached = 0
+    deep_out = 0
+    deep_elapsed_ms = 0
+    force_final_answer = False
+    answered_by_template = False
 
     # 2) Gemini 스트리밍 <-> 내부 도구 루프
     try:
         if understanding is not None:
             yield ("step", understanding)
         for round_idx in range(MAX_TOOL_ROUNDS + 1):
-            is_final_round = round_idx >= MAX_TOOL_ROUNDS
+            is_final_round = force_final_answer or round_idx >= MAX_TOOL_ROUNDS
             is_easy_round = easy is not None and round_idx == 0
             if is_easy_round:
                 res = easy.turn
@@ -1081,8 +1323,36 @@ async def stream_ai_chat_turn(
                 pending_out = 0
                 pending_est_in = max(1, approx_chars // 2)
                 pending_delta_chars = 0
+                if round_idx == 0:
+                    yield (
+                        "step",
+                        {
+                            "id": "analyze_deep",
+                            "label": "정밀 의도 파악 중",
+                            "status": "running",
+                            "detail": _model_label(client.model, include_debug=include_debug),
+                            "is_tool": False,
+                        },
+                    )
+                elif light_prompt is not None or is_final_round:
+                    yield (
+                        "step",
+                        {
+                            "id": "compose_answer",
+                            "label": "답변 작성 중",
+                            "status": "running",
+                            "detail": _compose_detail(
+                                None,
+                                light_prompt=light_prompt,
+                                model_used=client.model,
+                                include_debug=include_debug,
+                            ),
+                            "is_tool": False,
+                        },
+                    )
                 # 외부 LLM 응답 대기 동안 DB 커넥션을 점유하지 않도록 먼저 반납한다.
                 db.rollback()
+                round_started = time.monotonic()
                 try:
                     async for ev_type, ev_val in client.generate_stream(**call_args):
                         if ev_type == "delta":
@@ -1108,7 +1378,51 @@ async def stream_ai_chat_turn(
                         round_rejected_before_output = True
                     raise
 
+                round_elapsed_ms = int((time.monotonic() - round_started) * 1000)
                 round_in_flight = False
+                if res is not None:
+                    if res.function_calls:
+                        deep_in += res.input_tokens
+                        deep_cached += res.cached_input_tokens
+                        deep_out += res.output_tokens
+                        deep_elapsed_ms += round_elapsed_ms
+                        deep_step_payload: dict[str, Any] = {
+                            "id": "analyze_deep",
+                            "label": "정밀 의도 파악 완료",
+                            "status": "done",
+                            "detail": _model_label(res.model, include_debug=include_debug),
+                            "elapsed_ms": deep_elapsed_ms,
+                            "is_tool": False,
+                        }
+                        if include_debug:
+                            deep_step_payload["usage"] = _step_usage_dict(
+                                model=res.model,
+                                input_tokens=deep_in,
+                                cached_input_tokens=deep_cached,
+                                output_tokens=deep_out,
+                            )
+                        yield ("step", deep_step_payload)
+                    else:
+                        if round_idx == 0:
+                            yield (
+                                "step",
+                                {
+                                    "id": "analyze_deep",
+                                    "label": "정밀 의도 파악 완료",
+                                    "status": "done",
+                                    "detail": _model_label(res.model, include_debug=include_debug),
+                                    "elapsed_ms": round_elapsed_ms,
+                                    "is_tool": False,
+                                },
+                            )
+                        compose_elapsed_ms = round_elapsed_ms
+                        if include_debug:
+                            compose_usage = _step_usage_dict(
+                                model=res.model,
+                                input_tokens=res.input_tokens,
+                                cached_input_tokens=res.cached_input_tokens,
+                                output_tokens=res.output_tokens,
+                            )
             if res is None:
                 break
 
@@ -1148,6 +1462,7 @@ async def stream_ai_chat_turn(
             contents.append({"role": "model", "parts": res.raw_model_parts})
 
             response_parts: list[dict[str, Any]] = []
+            asked_in_round = False
             for fc in res.function_calls:
                 tool_seq += 1
                 step_id = f"tool_{tool_seq}"
@@ -1202,6 +1517,8 @@ async def stream_ai_chat_turn(
                     yield ("card", exec_res.card)
                 if exec_res.clarification is not None:
                     clarification_dict = exec_res.clarification
+                    if exec_res.payload.get("asked"):
+                        asked_in_round = True
                     yield ("clarification", exec_res.clarification)
 
                 done_step = AiThoughtStepPayload(
@@ -1245,6 +1562,17 @@ async def stream_ai_chat_turn(
                 result=exec_res,
             ):
                 break
+            if asked_in_round and cards:
+                # 이미 확보한 카드(예: 셔틀)를 답하고 되묻기 선택지를 띄운다. 추가 도구 호출(ask_user/get_train 재호출)을 막는다.
+                template_answer = _clarification_card_answer(
+                    tool_runs, cards, current_now, is_follow_up=bool(req.history)
+                )
+                if template_answer:
+                    final_raw_text = template_answer
+                    answered_by_template = True
+                    break
+                force_final_answer = True
+                continue
             if round_idx == 0 and len(res.function_calls) == 1:
                 light_prompt = build_light_prompt(
                     message=req.message,
@@ -1281,24 +1609,31 @@ async def stream_ai_chat_turn(
             if not streamed_any_delta and final_text:
                 yield ("delta", {"text": final_text})
 
-        if include_debug and local_lookup is None:
-            debug_in = _build_debug_input(tool_declarations, turn_prompt, light_prompt, easy)
-            debug_out = (
-                f"[교정: {correction_reason}]\n원본: {final_raw_text}\n교정: {final_text}"
-                if corrected
-                else final_raw_text
-            )
-            yield (
-                "step",
-                {
-                    "id": "compose_answer",
-                    "label": _compose_label(easy),
-                    "status": "done",
-                    "is_tool": False,
-                    "debug_input": debug_in,
-                    "debug_output": debug_out,
-                },
-            )
+        if local_lookup is None and (clarification_model is None or cards):
+            compose_step: dict[str, Any] = {
+                "id": "compose_answer",
+                "label": _compose_label(easy, answered_by_template=answered_by_template),
+                "status": "done",
+                "detail": _compose_detail(
+                    easy,
+                    light_prompt=light_prompt,
+                    model_used=model_used,
+                    include_debug=include_debug,
+                    answered_by_template=answered_by_template,
+                ),
+                "elapsed_ms": compose_elapsed_ms,
+                "is_tool": False,
+            }
+            if include_debug:
+                compose_step["debug_input"] = _build_debug_input(tool_declarations, turn_prompt, light_prompt, easy)
+                compose_step["debug_output"] = (
+                    f"[교정: {correction_reason}]\n원본: {final_raw_text}\n교정: {final_text}"
+                    if corrected
+                    else final_raw_text
+                )
+                if compose_usage is not None:
+                    compose_step["usage"] = compose_usage
+            yield ("step", compose_step)
 
         # 4) 월간 사용량 DB 정산
         turn_cost_krw = _settle_usage(
