@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -118,4 +119,76 @@ class AiChatResponse(BaseModel):
     steps: list[AiThoughtStepPayload] = Field(default_factory=list)
     usage: AiUsagePayload = Field(default_factory=AiUsagePayload)
     quota: AiQuotaPayload | None = None
+
+
+AiErrorReportReason = Literal[
+    "wrong_timetable",
+    "misunderstood",
+    "wrong_guide",
+    "other",
+]
+
+
+class AiErrorReportStepPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(..., min_length=1, max_length=64)
+    label: str = Field(..., min_length=1, max_length=120)
+    status: Literal["running", "done", "failed"] = "done"
+    detail: str | None = Field(default=None, max_length=200)
+    elapsed_ms: int | None = Field(default=None, ge=0, le=600_000)
+    is_tool: bool = False
+
+
+class AiErrorReportCardPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = Field(..., min_length=1, max_length=40)
+    title: str = Field(..., min_length=1, max_length=120)
+    subtitle: str | None = Field(default=None, max_length=160)
+
+
+class AiErrorReportRequest(BaseModel):
+    """POST /api/ai/report 요청 스키마.
+
+    사용자 동의(`consent=True`) 하에 오류 제보에 필요한 대화·생각과정만 수용하며,
+    `extra="forbid"`로 위치 좌표나 불필요한 개인정보 필드를 차단한다.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    consent: Literal[True]
+    reason: AiErrorReportReason
+    comment: str | None = Field(default=None, max_length=500)
+    user_message: str = Field(..., min_length=1, max_length=500)
+    ai_answer: str = Field(..., min_length=1, max_length=2000)
+    history: list[AiHistoryMessage] = Field(default_factory=list, max_length=6)
+    steps: list[AiErrorReportStepPayload] = Field(default_factory=list, max_length=20)
+    cards: list[AiErrorReportCardPayload] = Field(default_factory=list, max_length=8)
+    campus: Literal["아산", "천안"] | None = None
+    app_version: str | None = Field(default=None, max_length=40)
+    platform: Literal["ios", "android", "other"] | None = None
+    install_id: str | None = Field(default=None, max_length=128)
+
+    @field_validator("comment", "app_version", "install_id")
+    @classmethod
+    def strip_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("user_message", "ai_answer")
+    @classmethod
+    def strip_required_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("text is empty")
+        return cleaned
+
+
+class AiErrorReportResponse(BaseModel):
+    id: int
+    status: str
+    created_at: datetime
     fallback_hint: Literal["none", "on_device"] = "none"

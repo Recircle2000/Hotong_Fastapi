@@ -1,4 +1,6 @@
 import type {
+  AdminAiErrorReport,
+  AdminAiErrorReportUpdatePayload,
   AdminAiGuide,
   AdminAiGuideCategory,
   AdminAiGuideMiss,
@@ -380,6 +382,45 @@ export function getAdminAiGuideMisses() {
 
 export function deleteAdminAiGuideMiss(id: number) {
   return apiRequest<void>(`/ai/guide-misses/${id}`, {
+    method: "DELETE",
+  });
+}
+
+export function getAdminAiErrorReports(params?: {
+  status?: string;
+  reason?: string;
+  limit?: number;
+  offset?: number;
+}) {
+  const search = new URLSearchParams();
+  if (params?.status && params.status !== "all") {
+    search.set("status", params.status);
+  }
+  if (params?.reason && params.reason !== "all") {
+    search.set("reason", params.reason);
+  }
+  if (params?.limit !== undefined) {
+    search.set("limit", String(params.limit));
+  }
+  if (params?.offset !== undefined) {
+    search.set("offset", String(params.offset));
+  }
+  const qs = search.toString();
+  return apiRequest<AdminAiErrorReport[]>(`/ai/reports${qs ? `?${qs}` : ""}`);
+}
+
+export function updateAdminAiErrorReport(
+  id: number,
+  payload: AdminAiErrorReportUpdatePayload
+) {
+  return apiRequest<AdminAiErrorReport>(`/ai/reports/${id}`, {
+    method: "PATCH",
+    body: payload,
+  });
+}
+
+export function deleteAdminAiErrorReport(id: number) {
+  return apiRequest<void>(`/ai/reports/${id}`, {
     method: "DELETE",
   });
 }

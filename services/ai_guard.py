@@ -457,3 +457,92 @@ async def check_ai_access(
     safe_ip = (client_ip or "unknown").strip()[:64]
     device_key = resolve_device_key(install_id, safe_ip)
     check_rate_limits(db=db, device_key=device_key, client_ip=safe_ip, now=now)
+
+
+DEFAULT_REPORT_DEVICE_PER_10MIN_LIMIT = 3
+DEFAULT_REPORT_DEVICE_PER_DAY_LIMIT = 10
+DEFAULT_REPORT_IP_PER_HOUR_LIMIT = 30
+DEFAULT_REPORT_IP_PER_DAY_LIMIT = 100
+
+
+def check_report_rate_limits(
+    *,
+    device_key: str,
+    client_ip: str,
+    now: datetime | None = None,
+) -> None:
+    """AI 오류 제보 전용 레이트 리밋 (채팅 일일 한도·월간 LLM 예산과 분리)."""
+    current = (now or datetime.now(timezone.utc)).astimezone(KST)
+    ten_min_bucket = int(current.timestamp() // 600)
+    hour_bucket = current.strftime("%Y%m%d%H")
+    day_bucket = current.strftime("%Y%m%d")
+
+    dev_per_10m = _env_int("AI_REPORT_DEVICE_PER_10MIN_LIMIT", DEFAULT_REPORT_DEVICE_PER_10MIN_LIMIT)
+    dev_per_day = _env_int("AI_REPORT_DEVICE_PER_DAY_LIMIT", DEFAULT_REPORT_DEVICE_PER_DAY_LIMIT)
+    ip_per_hour = _env_int("AI_REPORT_IP_PER_HOUR_LIMIT", DEFAULT_REPORT_IP_PER_HOUR_LIMIT)
+    ip_per_day = _env_int("AI_REPORT_IP_PER_DAY_LIMIT", DEFAULT_REPORT_IP_PER_DAY_LIMIT)
+
+    if _incr_counter(f"ai:report:rl:dev_10m:{device_key}:{ten_min_bucket}", 660) > dev_per_10m:
+        raise AiGuardError(
+            status_code=429,
+            code="report_rate_limit_exceeded",
+            message="잠시 제보 요청이 너무 많아요. 잠시 후 다시 시도해 주세요.",
+            fallback_hint="none",
+        )
+
+    dev_d_key = f"ai:report:rl:dev_d:{device_key}:{day_bucket}"
+    if _incr_counter(dev_d_key, 90000) > dev_per_day:
+        _decr_counter(dev_d_key)
+        raise AiGuardError(
+            status_code=429,
+            code="report_daily_limit_exceeded",
+            message=f"오늘 오류 제보 한도({dev_per_day}회)에 도달했어요. 내일 다시 제보해 주세요.",
+            fallback_hint="none",
+        )
+
+    if _incr_counter(f"ai:report:rl:ip_h:{client_ip}:{hour_bucket}", 4000) > ip_per_hour:
+        raise AiGuardError(
+            status_code=429,
+            code="report_ip_rate_limit_exceeded",
+            message="현재 네트워크에서 제보 요청이 집중되고 있어요. 잠시 후 다시 시도해 주세요.",
+            fallback_hint="none",
+        )
+
+    if _incr_counter(f"ai:report:rl:ip_d:{client_ip}:{day_bucket}", 90000) > ip_per_day:
+        raise AiGuardError(
+            status_code=429,
+            code="report_ip_rate_limit_exceeded",
+            message="현재 네트워크의 오늘 제보 한도에 도달했어요. 내일 다시 시도해 주세요.",
+            fallback_hint="none",
+        )
+
+
+async def check_ai_report_access(
+    *,
+    db: Session,
+    install_id: str | None,
+    client_ip: str,
+    app_check_token: str | None,
+    app_check_jwks_override: dict | None = None,
+    now: datetime | None = None,
+) -> None:
+    """AI 오류 제보 요청 전 Firebase App Check 및 제보 전용 레이트 리밋을 검증한다."""
+    app_check_mode = get_ai_app_check_mode(db)
+    # 외부 JWKS 네트워크 호출 동안 DB 커넥션을 점유하지 않도록 먼저 반납한다.
+    db.rollback()
+    app_check_res = await verify_app_check_token(
+        app_check_token,
+        mode=app_check_mode,
+        jwks_override=app_check_jwks_override,
+    )
+    if not app_check_res.ok:
+        raise AiGuardError(
+            status_code=401,
+            code="app_check_required",
+            message="앱 무결성 인증에 실패했어요. 최신 호통 앱에서 다시 시도해 주세요.",
+            fallback_hint="none",
+        )
+
+    safe_ip = (client_ip or "unknown").strip()[:64]
+    device_key = resolve_device_key(install_id, safe_ip)
+    check_report_rate_limits(device_key=device_key, client_ip=safe_ip, now=now)

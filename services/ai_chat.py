@@ -840,6 +840,7 @@ async def run_ai_chat_turn(
 
     compose_elapsed_ms: int | None = None
     compose_usage: dict[str, Any] | None = None
+    deep_step_id = "analyze_deep" if understanding is not None else "analyze_intent"
     deep_in = 0
     deep_cached = 0
     deep_out = 0
@@ -875,7 +876,7 @@ async def run_ai_chat_turn(
                     deep_out += res.output_tokens
                     deep_elapsed_ms += round_elapsed_ms
                     deep_step = AiThoughtStepPayload(
-                        id="analyze_deep",
+                        id=deep_step_id,
                         label="정밀 의도 파악 완료",
                         status="done",
                         detail=_model_label(res.model, include_debug=include_debug),
@@ -894,13 +895,13 @@ async def run_ai_chat_turn(
                             else None
                         ),
                     )
-                    steps = [s for s in steps if s.id != "analyze_deep"]
+                    steps = [s for s in steps if s.id != deep_step_id]
                     steps.append(deep_step)
                 else:
                     if round_idx == 0:
                         steps.append(
                             AiThoughtStepPayload(
-                                id="analyze_deep",
+                                id=deep_step_id,
                                 label="정밀 의도 파악 완료",
                                 status="done",
                                 detail=_model_label(res.model, include_debug=include_debug),
@@ -1288,6 +1289,7 @@ async def stream_ai_chat_turn(
 
     compose_elapsed_ms: int | None = None
     compose_usage: dict[str, Any] | None = None
+    deep_step_id = "analyze_deep" if understanding is not None else "analyze_intent"
     deep_in = 0
     deep_cached = 0
     deep_out = 0
@@ -1327,7 +1329,7 @@ async def stream_ai_chat_turn(
                     yield (
                         "step",
                         {
-                            "id": "analyze_deep",
+                            "id": deep_step_id,
                             "label": "정밀 의도 파악 중",
                             "status": "running",
                             "detail": _model_label(client.model, include_debug=include_debug),
@@ -1387,7 +1389,7 @@ async def stream_ai_chat_turn(
                         deep_out += res.output_tokens
                         deep_elapsed_ms += round_elapsed_ms
                         deep_step_payload: dict[str, Any] = {
-                            "id": "analyze_deep",
+                            "id": deep_step_id,
                             "label": "정밀 의도 파악 완료",
                             "status": "done",
                             "detail": _model_label(res.model, include_debug=include_debug),
@@ -1407,7 +1409,7 @@ async def stream_ai_chat_turn(
                             yield (
                                 "step",
                                 {
-                                    "id": "analyze_deep",
+                                    "id": deep_step_id,
                                     "label": "정밀 의도 파악 완료",
                                     "status": "done",
                                     "detail": _model_label(res.model, include_debug=include_debug),
