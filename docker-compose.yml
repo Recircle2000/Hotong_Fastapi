@@ -21,7 +21,13 @@ services:
         max-file: "3"
 
   api:
-    build: .
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-}
+        BUILD_NUMBER: ${BUILD_NUMBER:-}
+        GIT_SHA: ${GIT_SHA:-}
+        BUILT_AT: ${BUILT_AT:-}
     ports:
       - "8000:8000"
     depends_on:

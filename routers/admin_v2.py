@@ -1004,7 +1004,7 @@ def update_admin_ai_error_report(
     if payload.status is not None:
         row.status = payload.status
         row.reviewed_at = datetime.now(timezone.utc) if payload.status != "open" else None
-    if payload.admin_note is not None:
+    if "admin_note" in payload.model_fields_set:
         row.admin_note = payload.admin_note
     db.commit()
     db.refresh(row)

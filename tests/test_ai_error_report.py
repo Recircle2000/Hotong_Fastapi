@@ -149,6 +149,15 @@ class AiErrorReportTests(unittest.TestCase):
         self.assertEqual(patched["admin_note"], "후속 대화 역 유지 수정 완료")
         self.assertIsNotNone(patched["reviewed_at"])
 
+        clear_note_res = self.client.patch(
+            f"/api/admin-v2/ai/reports/{report_id}",
+            json={"admin_note": ""},
+        )
+        self.assertEqual(clear_note_res.status_code, 200)
+        cleared = clear_note_res.json()
+        self.assertIsNone(cleared["admin_note"])
+        self.assertEqual(cleared["status"], "resolved")
+
         delete_res = self.client.delete(f"/api/admin-v2/ai/reports/{report_id}")
         self.assertEqual(delete_res.status_code, 204)
 
@@ -167,6 +176,24 @@ class AiErrorReportTests(unittest.TestCase):
         fourth = self.client.post("/api/ai/report", json=self._valid_payload())
         self.assertEqual(fourth.status_code, 429)
         self.assertEqual(fourth.json()["detail"]["code"], "report_rate_limit_exceeded")
+
+    @patch("services.ai_guard.redis_available", return_value=False)
+    def test_report_ip_limit_does_not_increment_device_daily_counter(self, _mock_redis) -> None:
+        from datetime import datetime, timezone
+        from services import ai_guard
+
+        now = datetime(2026, 12, 31, 6, 0, tzinfo=timezone.utc)
+        day_bucket = now.astimezone(ai_guard.KST).strftime("%Y%m%d")
+
+        with patch.dict("os.environ", {"AI_REPORT_IP_PER_HOUR_LIMIT": "1"}):
+            ai_guard.check_report_rate_limits(device_key="dev-a", client_ip="1.2.3.4", now=now)
+            with self.assertRaises(ai_guard.AiGuardError) as ctx:
+                ai_guard.check_report_rate_limits(device_key="dev-b", client_ip="1.2.3.4", now=now)
+            self.assertEqual(ctx.exception.code, "report_ip_rate_limit_exceeded")
+
+        # IP 한도에 걸린 dev-b는 기기 일일 카운터가 증가하지 않아야 한다.
+        self.assertEqual(ai_guard._get_counter(f"ai:report:rl:dev_d:dev-b:{day_bucket}"), 0)
+        self.assertEqual(ai_guard._get_counter(f"ai:report:rl:dev_d:dev-a:{day_bucket}"), 1)
 
 
 if __name__ == "__main__":

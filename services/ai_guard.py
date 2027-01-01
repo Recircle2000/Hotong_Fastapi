@@ -482,6 +482,7 @@ def check_report_rate_limits(
     ip_per_hour = _env_int("AI_REPORT_IP_PER_HOUR_LIMIT", DEFAULT_REPORT_IP_PER_HOUR_LIMIT)
     ip_per_day = _env_int("AI_REPORT_IP_PER_DAY_LIMIT", DEFAULT_REPORT_IP_PER_DAY_LIMIT)
 
+    dev_d_key = f"ai:report:rl:dev_d:{device_key}:{day_bucket}"
     if _incr_counter(f"ai:report:rl:dev_10m:{device_key}:{ten_min_bucket}", 660) > dev_per_10m:
         raise AiGuardError(
             status_code=429,
@@ -490,9 +491,7 @@ def check_report_rate_limits(
             fallback_hint="none",
         )
 
-    dev_d_key = f"ai:report:rl:dev_d:{device_key}:{day_bucket}"
-    if _incr_counter(dev_d_key, 90000) > dev_per_day:
-        _decr_counter(dev_d_key)
+    if _get_counter(dev_d_key) >= dev_per_day:
         raise AiGuardError(
             status_code=429,
             code="report_daily_limit_exceeded",
@@ -513,6 +512,15 @@ def check_report_rate_limits(
             status_code=429,
             code="report_ip_rate_limit_exceeded",
             message="현재 네트워크의 오늘 제보 한도에 도달했어요. 내일 다시 시도해 주세요.",
+            fallback_hint="none",
+        )
+
+    if _incr_counter(dev_d_key, 90000) > dev_per_day:
+        _decr_counter(dev_d_key)
+        raise AiGuardError(
+            status_code=429,
+            code="report_daily_limit_exceeded",
+            message=f"오늘 오류 제보 한도({dev_per_day}회)에 도달했어요. 내일 다시 제보해 주세요.",
             fallback_hint="none",
         )
 

@@ -25,6 +25,7 @@ import type {
   NoticeImage,
   NoticeImageKind,
   NoticePayload,
+  ServerVersionInfo,
   SessionResponse,
 } from "./types";
 import type { ShuttleTimetableSection } from "./shuttleTypes";
@@ -423,4 +424,15 @@ export function deleteAdminAiErrorReport(id: number) {
   return apiRequest<void>(`/ai/reports/${id}`, {
     method: "DELETE",
   });
+}
+
+export async function getServerVersion(): Promise<ServerVersionInfo> {
+  const response = await fetch("/version", {
+    cache: "no-store",
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, "서버 버전 정보를 불러오지 못했습니다.");
+  }
+  return (await response.json()) as ServerVersionInfo;
 }

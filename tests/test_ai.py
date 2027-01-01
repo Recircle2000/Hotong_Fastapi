@@ -1807,6 +1807,55 @@ class TestAiServer(unittest.TestCase):
             daily_dates = [d["date"] for d in res_future.payload["daily"]]
             self.assertTrue(any(d.startswith("12-29") for d in daily_dates))
 
+    def test_shuttle_previous_journey_and_departure(self) -> None:
+        from services.ai_tools import run_get_shuttle
+
+        # 첫차 이전 조회: 직전 셔틀 없음
+        before_first = kst("2026-12-24T07:00:00")
+        j_first = run_get_shuttle(
+            db=self.db,
+            args={"origin": "아산캠퍼스", "destination": "천안아산역"},
+            default_campus="아산",
+            user_message="천안아산역 가는 셔틀 알려줘",
+            now=before_first,
+        )
+        self.assertIsNotNone(j_first.card)
+        self.assertEqual(j_first.card["type"], "shuttle_journey")
+        self.assertNotIn("previousJourney", j_first.card)
+
+        d_first = run_get_shuttle(
+            db=self.db,
+            args={"origin": "아산캠퍼스"},
+            default_campus="아산",
+            user_message="아캠에서 출발하는 셔틀 알려줘",
+            now=before_first,
+        )
+        self.assertIsNotNone(d_first.card)
+        self.assertEqual(d_first.card["type"], "shuttle_departures")
+        self.assertNotIn("previousDeparture", d_first.card)
+
+        # 중간 시간대 조회: 직전 1편(08:00) 포함
+        mid_day = kst("2026-12-24T14:00:00")
+        j_mid = run_get_shuttle(
+            db=self.db,
+            args={"origin": "아산캠퍼스", "destination": "천안아산역"},
+            default_campus="아산",
+            user_message="천안아산역 가는 셔틀 알려줘",
+            now=mid_day,
+        )
+        self.assertIsNotNone(j_mid.card)
+        self.assertEqual(j_mid.card["previousJourney"]["departureTime"], "08:00")
+
+        d_mid = run_get_shuttle(
+            db=self.db,
+            args={"origin": "아산캠퍼스"},
+            default_campus="아산",
+            user_message="아캠에서 출발하는 셔틀 알려줘",
+            now=mid_day,
+        )
+        self.assertIsNotNone(d_mid.card)
+        self.assertEqual(d_mid.card["previousDeparture"]["departureTime"], "08:00")
+
     def test_enriched_shuttle_subway_city_bus_and_notices_cards(self) -> None:
         import asyncio
         from unittest.mock import AsyncMock

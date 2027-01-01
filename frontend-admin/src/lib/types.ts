@@ -342,3 +342,11 @@ export interface AdminAiErrorReportUpdatePayload {
   status?: AdminAiErrorReportStatus;
   admin_note?: string | null;
 }
+
+export interface ServerVersionInfo {
+  version: string;
+  build_number: number;
+  full_version: string;
+  git_sha: string;
+  built_at: string;
+}
