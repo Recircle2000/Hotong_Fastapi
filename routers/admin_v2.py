@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import (
@@ -15,8 +16,10 @@ from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from database import get_db
-from models import AiGuide, AiGuideMiss, AiMonthlyUsage, User
+from models import AiErrorReport, AiGuide, AiGuideMiss, AiMonthlyUsage, User
 from schemas.admin_v2 import (
+    AdminAiErrorReportResponse,
+    AdminAiErrorReportUpdatePayload,
     AdminAiGuideMissResponse,
     AdminAiGuidePayload,
     AdminAiGuideResponse,
@@ -924,6 +927,100 @@ def delete_admin_ai_guide_miss(
     row = db.get(AiGuideMiss, miss_id)
     if row is None:
         raise HTTPException(status_code=404, detail="검색어를 찾을 수 없습니다.")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _serialize_admin_ai_error_report(row: AiErrorReport) -> AdminAiErrorReportResponse:
+    return AdminAiErrorReportResponse(
+        id=row.id,
+        reason=row.reason,
+        comment=row.comment,
+        user_message=row.user_message,
+        ai_answer=row.ai_answer,
+        history=list(row.history or []),
+        steps=list(row.steps or []),
+        cards=list(row.cards or []),
+        campus=row.campus,
+        app_version=row.app_version,
+        platform=row.platform,
+        status=row.status or "open",
+        admin_note=row.admin_note,
+        created_at=row.created_at,
+        reviewed_at=row.reviewed_at,
+    )
+
+
+@router.get("/ai/reports", response_model=list[AdminAiErrorReportResponse])
+def list_admin_ai_error_reports(
+    report_status: str | None = Query(default=None, alias="status"),
+    reason: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    """사용자 동의로 제보된 AI 대화 오류 목록을 최신순으로 반환한다."""
+    del current_admin
+    query = db.query(AiErrorReport)
+    if report_status and report_status != "all":
+        query = query.filter(AiErrorReport.status == report_status)
+    if reason and reason != "all":
+        query = query.filter(AiErrorReport.reason == reason)
+    rows = (
+        query.order_by(AiErrorReport.created_at.desc(), AiErrorReport.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return [_serialize_admin_ai_error_report(r) for r in rows]
+
+
+@router.get("/ai/reports/{report_id}", response_model=AdminAiErrorReportResponse)
+def get_admin_ai_error_report(
+    report_id: int,
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    row = db.get(AiErrorReport, report_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="오류 제보를 찾을 수 없습니다.")
+    return _serialize_admin_ai_error_report(row)
+
+
+@router.patch("/ai/reports/{report_id}", response_model=AdminAiErrorReportResponse)
+def update_admin_ai_error_report(
+    report_id: int,
+    payload: AdminAiErrorReportUpdatePayload,
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    row = db.get(AiErrorReport, report_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="오류 제보를 찾을 수 없습니다.")
+    if payload.status is not None:
+        row.status = payload.status
+        row.reviewed_at = datetime.now(timezone.utc) if payload.status != "open" else None
+    if "admin_note" in payload.model_fields_set:
+        row.admin_note = payload.admin_note
+    db.commit()
+    db.refresh(row)
+    return _serialize_admin_ai_error_report(row)
+
+
+@router.delete("/ai/reports/{report_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_admin_ai_error_report(
+    report_id: int,
+    current_admin: User = Depends(get_admin_api_user),
+    db: Session = Depends(get_db),
+):
+    del current_admin
+    row = db.get(AiErrorReport, report_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="오류 제보를 찾을 수 없습니다.")
     db.delete(row)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

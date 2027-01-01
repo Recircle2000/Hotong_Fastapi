@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthProvider";
+import { useServerVersion } from "../hooks/useServerVersion";
 import { navGroups } from "../lib/navigation";
 
 /** 로그인한 페이지 공통 레이아웃. 라우터가 한 번만 그려 페이지를 옮겨도 메뉴가 유지된다. */
@@ -9,6 +10,7 @@ export function AdminLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const { logout, user } = useAuth();
+  const serverVersion = useServerVersion();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   // 페이지를 옮기면 모바일 메뉴를 닫는다.
@@ -63,6 +65,15 @@ export function AdminLayout() {
         <button type="button" onClick={() => void handleLogout()} className="w-full rounded-lg bg-white/10 px-4 py-2.5 text-sm transition hover:bg-white/15">
           로그아웃
         </button>
+        {serverVersion ? (
+          <div
+            className="mt-3 flex items-center justify-between text-[11px] text-slate-400"
+            title={`SHA: ${serverVersion.git_sha} · Built: ${serverVersion.built_at}`}
+          >
+            <span>서버 버전</span>
+            <span className="font-mono text-slate-300">v{serverVersion.full_version}</span>
+          </div>
+        ) : null}
       </div>
     </div>
   );

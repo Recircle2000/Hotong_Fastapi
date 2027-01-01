@@ -16,7 +16,9 @@ export default defineConfig(({ mode }) => {
       proxy: {
         "/api": proxy,
         "/auth": proxy,
-        "/shuttle": proxy
+        "/shuttle": proxy,
+        "/version": proxy,
+        "/health": proxy
       }
     }
   };

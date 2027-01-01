@@ -422,6 +422,12 @@ def run_get_shuttle(
 
         limit = 1 if intent in ("first", "last") else 4
         card_items = [_to_item(x) for x in filtered[:limit]]
+        if filtered:
+            prev_raw = next((item for item in reversed(parsed) if item[1] < filtered[0][1]), None)
+        elif after_dt is not None:
+            prev_raw = next((item for item in reversed(parsed) if item[1] < after_dt), None)
+        else:
+            prev_raw = parsed[-1] if parsed else None
         last_dep = format_hm(parsed[-1][1]) if parsed else None
         resolved_origin = _logical_shuttle_name(str(res.get("origin_station_name", origin_name)))
         resolved_dest = _logical_shuttle_name(str(res.get("destination_station_name", dest_name)))
@@ -441,6 +447,8 @@ def run_get_shuttle(
             "intent": intent,
             "matchingCount": len(filtered),
         }
+        if prev_raw is not None:
+            card["previousJourney"] = _to_item(prev_raw)
         payload: dict[str, Any] = {
             "matched": True,
             "intent": intent,
@@ -515,8 +523,9 @@ def run_get_shuttle(
         ]
 
     last_dep_all_dt = parsed_deps[-1][1] if parsed_deps else None
-    dep_items = []
-    for rname, dep in filtered_deps[:5]:
+
+    def _to_dep_item(item: tuple[str, datetime]) -> dict[str, Any]:
+        rname, dep = item
         entry: dict[str, Any] = {
             "departureTime": format_hm(dep),
             "routeName": rname,
@@ -526,7 +535,15 @@ def run_get_shuttle(
             ml = _minutes_left(dep, now)
             if ml is not None:
                 entry["minutesLeft"] = ml
-        dep_items.append(entry)
+        return entry
+
+    dep_items = [_to_dep_item(item) for item in filtered_deps[:5]]
+    if filtered_deps:
+        prev_dep_raw = next((item for item in reversed(parsed_deps) if item[1] < filtered_deps[0][1]), None)
+    elif after_dt is not None:
+        prev_dep_raw = next((item for item in reversed(parsed_deps) if item[1] < after_dt), None)
+    else:
+        prev_dep_raw = parsed_deps[-1] if parsed_deps else None
 
     last_dep = format_hm(parsed_deps[-1][1]) if parsed_deps else None
     sched_type_name = str(sched_data.get("schedule_type_name", ""))
@@ -542,6 +559,8 @@ def run_get_shuttle(
         "intent": intent,
         "matchingCount": len(filtered_deps),
     }
+    if prev_dep_raw is not None:
+        card["previousDeparture"] = _to_dep_item(prev_dep_raw)
     payload = {
         "campus": campus,
         "date": effective_date.isoformat(),

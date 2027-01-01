@@ -9,6 +9,16 @@ RUN pip install --no-cache-dir --upgrade pip setuptools \
 
 COPY . .
 
+ARG APP_VERSION=""
+ARG BUILD_NUMBER=""
+ARG GIT_SHA=""
+ARG BUILT_AT=""
+
+ENV APP_VERSION=${APP_VERSION} \
+    BUILD_NUMBER=${BUILD_NUMBER} \
+    GIT_SHA=${GIT_SHA} \
+    BUILT_AT=${BUILT_AT}
+
 EXPOSE 8000
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

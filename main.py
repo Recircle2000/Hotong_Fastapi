@@ -1,5 +1,5 @@
 # main.py 수정
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from routers import ai, app_auth, app_config, auth, bus, notice, shuttle, subway, emergency_notice, admin_v2, taxi, admin_v2_city_bus, admin_v2_shuttle_delay, admin_v2_holiday, admin_v2_shuttle_timetable, weather
 from services.holiday import holiday_sync_enabled, holiday_sync_loop
 from services.weather_store import weather_sync_enabled, weather_sync_loop
@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import asyncio
 from contextlib import asynccontextmanager
 from utils.redis_client import REDIS_ENABLED, redis_client
+from utils.version import get_server_version_info
 from starlette.middleware.sessions import SessionMiddleware
 from fastapi.staticfiles import StaticFiles
 import os
@@ -34,6 +35,11 @@ async def check_connections():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    server_version = get_server_version_info()
+    print(
+        f"Hotong API 시작: v{server_version.full_version} "
+        f"(sha={server_version.git_sha}, built_at={server_version.built_at})"
+    )
     # Starlette 1.0에서 on_event가 제거되어 시작/종료 작업을 여기서 모아 실행한다.
     # 순서는 예전 on_event 등록 순서(bus → subway → main)와 같다.
     await bus.startup_event()
@@ -54,7 +60,19 @@ async def lifespan(app: FastAPI):
 
 # strict_content_type=False: FastAPI 0.132부터 Content-Type이 JSON이 아닌 JSON 본문을
 # 거부하는데, 기존 앱 클라이언트가 헤더 없이 보내도 계속 받도록 예전 동작을 유지한다.
-app = FastAPI(lifespan=lifespan, strict_content_type=False)
+app = FastAPI(
+    title="Hotong API",
+    version=get_server_version_info().full_version,
+    lifespan=lifespan,
+    strict_content_type=False,
+)
+
+
+@app.middleware("http")
+async def add_server_version_header(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Server-Version"] = get_server_version_info().full_version
+    return response
 
 session_secret_key = os.getenv("SESSION_SECRET_KEY") or os.getenv("SECRET_KEY")
 if not session_secret_key:
@@ -100,6 +118,12 @@ app.add_middleware(
 def home():
     return {"message": "Welcome to University Transport Service"}
 
+
+@app.get("/version")
+def get_version():
+    return get_server_version_info().to_dict()
+
+
 @app.get("/health")
 def health_check():
     # Redis 연결 상태 확인
@@ -119,9 +143,11 @@ def health_check():
             conn.execute(text("SELECT 1"))
     except Exception:
         db_status = "unhealthy"
-    
+
+    server_version = get_server_version_info()
     return {
         "api": "healthy",
         "redis": redis_status,
-        "database": db_status
+        "database": db_status,
+        **server_version.to_dict(),
     }

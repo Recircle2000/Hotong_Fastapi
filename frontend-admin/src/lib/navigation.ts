@@ -43,6 +43,7 @@ export const navGroups = [
     items: [
       { path: "/ai", label: "운영 설정·사용량" },
       { path: "/ai/guides", label: "안내·FAQ 관리" },
+      { path: "/ai/reports", label: "오류 제보" },
     ],
   },
 ] as const;

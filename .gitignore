@@ -21,3 +21,5 @@ frontend-admin/node_modules/
 frontend-admin/dist/
 frontend-admin/*.tsbuildinfo
 nginx/static/admin-v2/
+build_info.json
+.build_number

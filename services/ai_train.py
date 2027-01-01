@@ -42,7 +42,12 @@ _PUBLISHED_DAYS = 30
 
 # 이용자가 이름으로 고른 열차 종류. 이름은 시간표의 열차 종류에 들어 있는 말이다.
 NAMED_TRAIN_KINDS = {
-    "KTX": r"ktx(?!\s*역)", "SRT": r"srt", "ITX-마음": r"itx\W*마음", "새마을": r"새마을", "무궁화": r"무궁화", "누리로": r"누리로",
+    "KTX": r"ktx(?!\s*역)|케텍스(?!\s*역)|케이티엑스",
+    "SRT": r"srt",
+    "ITX-마음": r"itx\W*마음",
+    "새마을": r"새마을",
+    "무궁화": r"무궁화",
+    "누리로": r"누리로",
 }
 
 _TRANSFER_MINUTES = 5  # 셔틀에서 내려 열차를 타기까지 두는 여유.
@@ -89,7 +94,7 @@ def _was_said(raw: str | None, conversation: str) -> bool:
 
 def said_train_type(raw: str | None, conversation: str) -> str:
     """'기차'라고만 물어도 모델이 KTX로 채울 때가 있어, 대화에 나온 종류만 이용자가 고른 것으로 본다."""
-    pattern = {"KTX": r"ktx(?!역)|srt|케이티엑스|고속", "일반열차": r"일반|무궁화|새마을|마음|itx|누리로"}.get(raw or "")
+    pattern = {"KTX": r"ktx(?!역)|srt|케텍스(?!역)|케이티엑스|고속", "일반열차": r"일반|무궁화|새마을|마음|itx|누리로"}.get(raw or "")
     return raw if pattern and re.search(pattern, normalize_place(conversation)) else "전체"
 
 
@@ -117,7 +122,14 @@ def _ask_place(question: str, user_message: str) -> ToolExecutionResult:
     base = user_message.strip()[:240]
     options = ["서울", "대전", "부산", "광주송정"]
     return ToolExecutionResult(
-        payload={"asked": True},
+        payload={
+            "asked": True,
+            "note": (
+                "The app already asks the user for the train destination with choices below. "
+                "Do NOT call get_train or ask_user again. "
+                "Briefly answer only the other already-fetched info (e.g. shuttle) and do not repeat the destination list."
+            ),
+        },
         clarification={
             "question": question,
             "suggestions": [{"label": o, "prompt": f"{base}\n({o})"} for o in options],

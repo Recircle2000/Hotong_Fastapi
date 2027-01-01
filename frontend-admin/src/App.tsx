@@ -19,6 +19,7 @@ import { ShuttleDelayReportsPage } from "./pages/ShuttleDelayReportsPage";
 import { WeatherSettingsPage } from "./pages/WeatherSettingsPage";
 import { AiSettingsPage } from "./pages/AiSettingsPage";
 import { AiGuidesPage } from "./pages/AiGuidesPage";
+import { AiErrorReportsPage } from "./pages/AiErrorReportsPage";
 
 export function App() {
   return (
@@ -46,6 +47,7 @@ export function App() {
             <Route path="/weather" element={<WeatherSettingsPage />} />
             <Route path="/ai" element={<AiSettingsPage />} />
             <Route path="/ai/guides" element={<AiGuidesPage />} />
+            <Route path="/ai/reports" element={<AiErrorReportsPage />} />
           </Route>
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
