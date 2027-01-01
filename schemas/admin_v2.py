@@ -515,3 +515,37 @@ class AdminAiGuideMissResponse(BaseModel):
     count: int
     first_seen_at: datetime
     last_seen_at: datetime
+
+
+AdminAiErrorReportStatus = Literal["open", "resolved", "dismissed"]
+
+
+class AdminAiErrorReportResponse(BaseModel):
+    id: int
+    reason: str
+    comment: str | None = None
+    user_message: str
+    ai_answer: str
+    history: list[dict] = Field(default_factory=list)
+    steps: list[dict] = Field(default_factory=list)
+    cards: list[dict] = Field(default_factory=list)
+    campus: str | None = None
+    app_version: str | None = None
+    platform: str | None = None
+    status: AdminAiErrorReportStatus = "open"
+    admin_note: str | None = None
+    created_at: datetime
+    reviewed_at: datetime | None = None
+
+
+class AdminAiErrorReportUpdatePayload(BaseModel):
+    status: AdminAiErrorReportStatus | None = None
+    admin_note: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("admin_note")
+    @classmethod
+    def strip_admin_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None

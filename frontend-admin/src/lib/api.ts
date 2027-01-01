@@ -1,4 +1,6 @@
 import type {
+  AdminAiErrorReport,
+  AdminAiErrorReportUpdatePayload,
   AdminAiGuide,
   AdminAiGuideCategory,
   AdminAiGuideMiss,
@@ -23,6 +25,7 @@ import type {
   NoticeImage,
   NoticeImageKind,
   NoticePayload,
+  ServerVersionInfo,
   SessionResponse,
 } from "./types";
 import type { ShuttleTimetableSection } from "./shuttleTypes";
@@ -382,4 +385,54 @@ export function deleteAdminAiGuideMiss(id: number) {
   return apiRequest<void>(`/ai/guide-misses/${id}`, {
     method: "DELETE",
   });
+}
+
+export function getAdminAiErrorReports(params?: {
+  status?: string;
+  reason?: string;
+  limit?: number;
+  offset?: number;
+}) {
+  const search = new URLSearchParams();
+  if (params?.status && params.status !== "all") {
+    search.set("status", params.status);
+  }
+  if (params?.reason && params.reason !== "all") {
+    search.set("reason", params.reason);
+  }
+  if (params?.limit !== undefined) {
+    search.set("limit", String(params.limit));
+  }
+  if (params?.offset !== undefined) {
+    search.set("offset", String(params.offset));
+  }
+  const qs = search.toString();
+  return apiRequest<AdminAiErrorReport[]>(`/ai/reports${qs ? `?${qs}` : ""}`);
+}
+
+export function updateAdminAiErrorReport(
+  id: number,
+  payload: AdminAiErrorReportUpdatePayload
+) {
+  return apiRequest<AdminAiErrorReport>(`/ai/reports/${id}`, {
+    method: "PATCH",
+    body: payload,
+  });
+}
+
+export function deleteAdminAiErrorReport(id: number) {
+  return apiRequest<void>(`/ai/reports/${id}`, {
+    method: "DELETE",
+  });
+}
+
+export async function getServerVersion(): Promise<ServerVersionInfo> {
+  const response = await fetch("/version", {
+    cache: "no-store",
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, "서버 버전 정보를 불러오지 못했습니다.");
+  }
+  return (await response.json()) as ServerVersionInfo;
 }

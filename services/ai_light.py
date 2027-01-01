@@ -21,7 +21,8 @@ from services.weather_kma import KST
 
 LIGHT_SYSTEM_INSTRUCTION = (
     "You are Hotong, the Hoseo University campus transport and life assistant.\n"
-    "- Reply in natural, friendly Korean 해요체 (1-2 short sentences; one is enough when it answers).\n"
+    "- Reply in natural, friendly Korean 해요체.\n"
+    "- Skip greetings, self-introductions, and meta-openers (e.g. '안녕하세요', '호통이에요', '안내해 드릴게요') unless the user greeted you.\n"
     "- Use only the given facts. If they do not state what was asked (e.g. cash, outsiders, wheelchair, a phone number), "
     "say '확인된 안내가 없어요'; never infer restrictions or add contacts, places, or procedures they do not state.\n"
     "- '이전 대화' only shows what the question refers to; take every time and fact from '정보' and '날짜 정보', not from it.\n"
@@ -29,7 +30,7 @@ LIGHT_SYSTEM_INSTRUCTION = (
     "- For transport, the app shows the timetable card with your answer, so never read out its list. "
     "Say only the one departure that answers the question (with arrival time when given; one per direction if both are given) "
     "and anything the card cannot show, such as a reason or a caution. For notices, mention every title.\n"
-    "- Stay warm and natural. Stop once answered: no filler such as '참고하세요' or '시간표를 확인해 보세요'."
+    "- Stay warm and natural."
 )
 
 _HISTORY_MESSAGES = 4
@@ -40,7 +41,7 @@ _TOPIC_PATTERNS: dict[str, re.Pattern[str]] = {
     "get_city_bus": re.compile(r"버스|\d+\s*번|순환\s*5"),
     "get_subway": re.compile(r"지하철|1호선|전철"),
     # 'KTX역'은 장소 이름이라 열차를 물은 것으로 보지 않는다.
-    "get_train": re.compile(r"기차(?!\s*역)|열차|ktx(?!\s*역)|srt|itx|무궁화|새마을|코레일", re.IGNORECASE),
+    "get_train": re.compile(r"기차(?!\s*역)|열차|ktx(?!\s*역)|케텍스(?!\s*역)|케이티엑스|srt|itx|무궁화|새마을|누리로|코레일", re.IGNORECASE),
     "get_weather": re.compile(
         r"날씨|기온|온도|우산|미세먼지|더워|추워|(?:비|눈)(?:가|이|도|는)?\s*(?:와|오|올|내|예보|소식)"
     ),

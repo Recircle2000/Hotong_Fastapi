@@ -291,3 +291,62 @@ export interface AdminAiGuideMiss {
   first_seen_at: string;
   last_seen_at: string;
 }
+
+export type AdminAiErrorReportStatus = "open" | "resolved" | "dismissed";
+
+export type AdminAiErrorReportReason =
+  | "wrong_timetable"
+  | "misunderstood"
+  | "wrong_guide"
+  | "other";
+
+export interface AdminAiErrorReportHistoryItem {
+  role: "user" | "assistant";
+  text: string;
+}
+
+export interface AdminAiErrorReportStepItem {
+  id: string;
+  label: string;
+  status: string;
+  detail?: string | null;
+  elapsed_ms?: number | null;
+  is_tool?: boolean;
+}
+
+export interface AdminAiErrorReportCardItem {
+  type: string;
+  title: string;
+  subtitle?: string | null;
+}
+
+export interface AdminAiErrorReport {
+  id: number;
+  reason: AdminAiErrorReportReason | string;
+  comment: string | null;
+  user_message: string;
+  ai_answer: string;
+  history: AdminAiErrorReportHistoryItem[];
+  steps: AdminAiErrorReportStepItem[];
+  cards: AdminAiErrorReportCardItem[];
+  campus: string | null;
+  app_version: string | null;
+  platform: string | null;
+  status: AdminAiErrorReportStatus;
+  admin_note: string | null;
+  created_at: string;
+  reviewed_at: string | null;
+}
+
+export interface AdminAiErrorReportUpdatePayload {
+  status?: AdminAiErrorReportStatus;
+  admin_note?: string | null;
+}
+
+export interface ServerVersionInfo {
+  version: string;
+  build_number: number;
+  full_version: string;
+  git_sha: string;
+  built_at: string;
+}

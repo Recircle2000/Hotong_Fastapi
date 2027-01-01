@@ -253,18 +253,18 @@ def resolve_korean_date(text: str, now: datetime) -> ResolvedKoreanDate | None:
         return ResolvedKoreanDate(target_date=today + timedelta(days=3))
     if re.search(r"모레|낼\s*모레", text):
         return ResolvedKoreanDate(target_date=today + timedelta(days=2))
-    if re.search(r"내일|(?<![가-힣])낼(?=은|도|부터|까지|이|만|에|\s|[?!.,~]|$)", text):
+    if re.search(r"내일|담날|(?<![가-힣])낼(?=은|도|부터|까지|이|만|에|\s|[?!.,~]|$)", text):
         return ResolvedKoreanDate(target_date=today + timedelta(days=1))
     if re.search(r"오늘|금일", text):
         return ResolvedKoreanDate(target_date=today)
 
-    # 4) 요일 ("다음 주 수요일", "이번 주 토요일", "토요일")
-    m_wd = re.search(r"(?:(이번\s*주|금주|다음\s*주|차주)\s*)?([월화수목금토일])\s*요일", text)
+    # 4) 요일 ("다음 주 수요일", "이번 주 토요일", "토요일", "금욜", "담주 월욜")
+    m_wd = re.search(r"(?:(이번\s*주|금주|다음\s*주|차주|담\s*주)\s*)?([월화수목금토일])\s*(?:요일|욜)", text)
     if m_wd:
         week_mod = (m_wd.group(1) or "").replace(" ", "")
         target_wd = KOREAN_WEEKDAY_MAP[m_wd.group(2)]
         monday_of_this_week = today - timedelta(days=today.weekday())
-        if week_mod in ("다음주", "차주"):
+        if week_mod in ("다음주", "차주", "담주"):
             target = monday_of_this_week + timedelta(days=7 + target_wd)
         elif week_mod in ("이번주", "금주"):
             target = monday_of_this_week + timedelta(days=target_wd)

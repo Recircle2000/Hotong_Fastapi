@@ -2,15 +2,27 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from database import get_db
-from schemas.ai import AiChatRequest, AiChatResponse, AiQuotaPayload
+from models.ai_error_report import AiErrorReport
+from schemas.ai import (
+    AiChatRequest,
+    AiChatResponse,
+    AiErrorReportRequest,
+    AiErrorReportResponse,
+    AiQuotaPayload,
+)
 from services.ai_chat import run_ai_chat_turn, stream_ai_chat_turn
 from services.ai_gemini import GeminiClientError
-from services.ai_guard import AiGuardError, check_ai_access, get_device_daily_quota
+from services.ai_guard import (
+    AiGuardError,
+    check_ai_access,
+    check_ai_report_access,
+    get_device_daily_quota,
+)
 
 
 router = APIRouter(prefix="/api/ai", tags=["AI"])
@@ -184,4 +196,65 @@ async def post_ai_chat_stream(
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+@router.post(
+    "/report",
+    response_model=AiErrorReportResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_ai_error_report(
+    payload: AiErrorReportRequest,
+    request: Request,
+    response: Response,
+    x_install_id: str | None = Header(default=None, alias="X-Install-Id"),
+    x_firebase_appcheck: str | None = Header(default=None, alias="X-Firebase-AppCheck"),
+    db: Session = Depends(get_db),
+):
+    """사용자 동의 하에 호통 AI 대화 오류 제보를 DB에 저장한다.
+
+    Firebase App Check와 제보 전용 레이트 리밋을 통과한 앱 요청만 수용하며,
+    기기 식별자·IP·계정 정보는 DB에 남기지 않는다.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    install_id = payload.install_id or (x_install_id.strip() if x_install_id else None)
+    client_ip = _extract_client_ip(request)
+
+    try:
+        await check_ai_report_access(
+            db=db,
+            install_id=install_id,
+            client_ip=client_ip,
+            app_check_token=x_firebase_appcheck,
+        )
+    except AiGuardError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={
+                "code": exc.code,
+                "message": exc.message,
+                "fallback_hint": exc.fallback_hint,
+            },
+        ) from exc
+
+    row = AiErrorReport(
+        reason=payload.reason,
+        comment=payload.comment,
+        user_message=payload.user_message,
+        ai_answer=payload.ai_answer,
+        history=[h.model_dump() for h in payload.history],
+        steps=[s.model_dump() for s in payload.steps],
+        cards=[c.model_dump() for c in payload.cards],
+        campus=payload.campus,
+        app_version=payload.app_version,
+        platform=payload.platform,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return AiErrorReportResponse(
+        id=row.id,
+        status=row.status,
+        created_at=row.created_at,
     )

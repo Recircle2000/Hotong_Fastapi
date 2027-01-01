@@ -3,12 +3,14 @@ import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../auth/AuthProvider";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import { useServerVersion } from "../hooks/useServerVersion";
 import { ApiError } from "../lib/api";
 
 export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { isLoading, login, user } = useAuth();
+  const serverVersion = useServerVersion();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -45,8 +47,16 @@ export function LoginPage() {
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
       <header className="border-b border-slate-200 bg-slate-900 text-white">
-        <div className="mx-auto flex h-16 max-w-6xl items-center px-6">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-6">
           <h1 className="text-lg font-semibold">호통 대시보드</h1>
+          {serverVersion ? (
+            <span
+              className="font-mono text-xs text-slate-400"
+              title={`SHA: ${serverVersion.git_sha} · Built: ${serverVersion.built_at}`}
+            >
+              v{serverVersion.full_version}
+            </span>
+          ) : null}
         </div>
       </header>
 
